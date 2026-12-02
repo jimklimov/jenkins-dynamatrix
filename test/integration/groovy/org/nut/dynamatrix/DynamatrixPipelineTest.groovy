@@ -168,6 +168,17 @@ class DynamatrixPipelineTest {
                 throw new RuntimeException("generateBuildConfigSet returned null or empty")
             }
 
+            Dynamatrix legacyLookupDynamatrix = new Dynamatrix(this, TestFarmNodeData.getNodeCaps(nodeNames), "autotools-slowbuild-legacy-label-lookup-test")
+            legacyLookupDynamatrix.useDirectNodeLabelLookup = false
+            legacyLookupDynamatrix.enableDebugDiscoveryProgressHighlights = true
+            legacyLookupDynamatrix.prepareDynamatrix(cfgMap)
+            Set<DynamatrixSingleBuildConfig> legacyLookupDsbcs = legacyLookupDynamatrix.generateBuildConfigSet()
+            List<String> directLookupResults = dsbcs.collect { it.toString() }.sort()
+            List<String> legacyLookupResults = legacyLookupDsbcs.collect { it.toString() }.sort()
+            if (directLookupResults != legacyLookupResults) {
+                throw new RuntimeException("Direct and nodesByLabel lookup produced different configurations")
+            }
+
             dsbcs.each { DynamatrixSingleBuildConfig dsbc ->
                 Map<String, String> kv = dsbc.getKVMap(false)
                 if (kv.get("CSTDVERSION_c") == "MAX") {

@@ -645,9 +645,19 @@ dynamatrixPipeline(dynacfgBase, dynacfgPipeline)
 For a lower-volume timed view of build-configuration discovery, enable
 `dynamatrixGlobalState.enableDebugDiscoveryProgressHighlights`. It reports
 elapsed time and candidate counts for the major discovery phases, including
-the number and aggregate duration of unique `nodesByLabel` lookups, without
+the number and aggregate duration of unique label lookups, without
 printing each candidate. The same setting can be enabled on one `Dynamatrix`
 instance through `enableDebugDiscoveryProgressHighlights`.
+
+Node-label constraint filtering uses Jenkins core label evaluation by default,
+checking whether `Label.get(labelExpression).getNodes()` is non-empty instead
+of calling the `nodesByLabel` Pipeline step and constructing a list of node
+names. This preserves the step's `offline: true` matching semantics while
+avoiding Pipeline-step dispatch and result-list allocation. To use the original
+step implementation instead, set
+`dynamatrixGlobalState.useDirectNodeLabelLookup = false`, or set
+`dynamatrix.useDirectNodeLabelLookup = false` on an individual `Dynamatrix`
+instance.
 
 You can also paste `resources/gist-queue-stats.groovy` into your Jenkins
 instance scripting console at `${JENKINS_URL}/script` to help analyze

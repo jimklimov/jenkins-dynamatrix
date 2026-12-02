@@ -84,6 +84,9 @@ class dynamatrixGlobalState {
         }
     }
 
+    /** Use Jenkins core label evaluation instead of the nodesByLabel Pipeline step. */
+    static Boolean useDirectNodeLabelLookup = true
+
     /**
      * Takes a {@link DynamatrixSingleBuildConfig} object as argument and
      * returns a string. Can be used for definition of "meaningful" short

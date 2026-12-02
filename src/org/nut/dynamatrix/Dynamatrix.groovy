@@ -2,6 +2,7 @@ package org.nut.dynamatrix;
 
 import com.cloudbees.groovy.cps.NonCPS;
 import hudson.AbortException;
+import hudson.model.Label;
 import hudson.model.Result;
 import hudson.plugins.git.GitException;
 import hudson.remoting.RequestAbortedException;
@@ -94,6 +95,9 @@ class Dynamatrix implements Cloneable {
      * can use these quickly.
      */
     private NodeCaps nodeCaps
+
+    /** Use Jenkins core label evaluation instead of the nodesByLabel Pipeline step. */
+    public boolean useDirectNodeLabelLookup = dynamatrixGlobalState.useDirectNodeLabelLookup
 
     /**
      * The following Sets contain different levels of processing of data about
@@ -899,6 +903,8 @@ class Dynamatrix implements Cloneable {
         this.enableDebugDiscoveryProgressHighlights = dynamatrixGlobalState.enableDebugDiscoveryProgressHighlights
         this.enableDebugSysprint = dynamatrixGlobalState.enableDebugSysprint
 
+        this.useDirectNodeLabelLookup = dynamatrixGlobalState.useDirectNodeLabelLookup
+
         if (this.shouldDebugTrace()) {
             StringWriter stackTrace = new StringWriter()
             (new Exception()).printStackTrace(new PrintWriter(stackTrace))
@@ -1369,6 +1375,21 @@ class Dynamatrix implements Cloneable {
     @NonCPS
     public boolean shouldDebugDiscoveryProgressHighlights() {
         return (this.enableDebugDiscoveryProgressHighlights && this.script != null)
+    }
+
+    private boolean hasMatchingNodeForLabelExpression(String labelExpression) {
+        if (this.useDirectNodeLabelLookup) {
+            return hasMatchingNodeForLabelExpressionDirectly(labelExpression)
+        }
+
+        List nodes = this.script.nodesByLabel(label: labelExpression, offline: true)
+        return nodes != null && !nodes.isEmpty()
+    }
+
+    @NonCPS
+    private static boolean hasMatchingNodeForLabelExpressionDirectly(String labelExpression) {
+        Label label = Label.get(labelExpression)
+        return label != null && !label.getNodes().isEmpty()
     }
 
     /**
@@ -2376,24 +2397,24 @@ class Dynamatrix implements Cloneable {
             Set<DynamatrixSingleBuildConfig> tmp = []
             // Avoid spamming the log about same label constraints
             // (several single-build configs can share those strings)
-            Map<String, List> nodeListCache = [:]
+            Map<String, Boolean> nodeLabelMatchCache = [:]
             dsbcSet.each() {DynamatrixSingleBuildConfig dsbc ->
                 String blec = (dsbc.buildLabelExpression + constraintsNodelabels).trim().replaceFirst(/^null/, '').replaceFirst(/^ *\&\& */, '').trim()
-                List nodeList
-                if (nodeListCache.containsKey(blec)) {
-                    nodeList = nodeListCache[blec]
+                boolean hasMatchingNode
+                if (nodeLabelMatchCache.containsKey(blec)) {
+                    hasMatchingNode = nodeLabelMatchCache[blec]
                     if (discoveryProgress) nodeLabelCacheHitCount++
                 } else {
                     long nodeLabelLookupStartedAt = discoveryProgress ? System.nanoTime() : 0L
-                    nodeList = this.script.nodesByLabel (label: blec, offline: true)
-                    nodeListCache[blec] = nodeList
+                    hasMatchingNode = this.hasMatchingNodeForLabelExpression(blec)
+                    nodeLabelMatchCache[blec] = hasMatchingNode
                     if (discoveryProgress) {
                         nodeLabelLookupCount++
                         nodeLabelLookupElapsedNanos += System.nanoTime() - nodeLabelLookupStartedAt
                     }
                 }
 
-                if (nodeList.size() > 0) {
+                if (hasMatchingNode) {
                     // This combo can work with the constraints
                     // Wrap the existing buildLabelExpression in parentheses to preserve
                     // the grouping of axis-derived labels before appending constraints
@@ -2415,7 +2436,7 @@ class Dynamatrix implements Cloneable {
             if (Utils.isStringNotEmpty(constraintsNodelabels)) {
                 this.script.println "[DISCOVERY-PROGRESS] node-label constraint filtering took " +
                     "${(System.nanoTime() - nodeLabelFilteringStartedAt) / 1000000L} ms; " +
-                    "${nodeLabelLookupCount} unique nodesByLabel lookups took " +
+                    "${nodeLabelLookupCount} unique ${this.useDirectNodeLabelLookup ? 'direct label API' : 'nodesByLabel'} lookups took " +
                     "${nodeLabelLookupElapsedNanos / 1000000L} ms; reused cached results " +
                     "${nodeLabelCacheHitCount} times; removed ${nodeLabelRemoved} configs"
             } else {
