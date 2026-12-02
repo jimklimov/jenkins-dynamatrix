@@ -2861,20 +2861,6 @@ class Dynamatrix implements Cloneable {
                 Closure payloadTmp = payload
 
                 payload = {
-                    def printStackTraceStderrOptional = { Throwable t ->
-                        if (enableDebugSysprint) {
-                            StringWriter errors = new StringWriter()
-                            t.printStackTrace(new PrintWriter(errors))
-                            System.err.println("[${script?.env?.BUILD_TAG}] " +
-                                "[DEBUG]: DSBC requested " +
-                                "for stage '${stageName}'" + sbName +
-                                " threw an exception and got interim " +
-                                "verdict '${dsbc.dsbcResultInterim}': " +
-                                errors.toString()
-                                )
-                        }
-                    }
-
                     dsbc.startNewAttempt()
                     if (dsbc.dsbcResultInterim == null) {
                         dsbc.thisDynamatrix?.countStagesIncrement('STARTED', stageName + sbName)
@@ -2955,7 +2941,7 @@ class Dynamatrix implements Cloneable {
                                 dsbc.dsbcResultInterim = fexres
                             }
                         }
-                        printStackTraceStderrOptional(fex)
+                        this.printStackTraceStderrOptional(fex, dsbc, stageName, sbName)
                         throw fex
                     } catch (AbortException hexA) {
                         // This is thrown by steps like "error" and "unstable" (both)
@@ -3055,7 +3041,7 @@ class Dynamatrix implements Cloneable {
                                 }
                             }
                         }
-                        printStackTraceStderrOptional(hexA)
+                        this.printStackTraceStderrOptional(hexA, dsbc, stageName, sbName)
                         throw hexA
                     } catch (RequestAbortedException rae) {
                         // https://javadoc.jenkins.io/component/remoting/hudson/remoting/RequestAbortedException.html
@@ -3102,7 +3088,7 @@ class Dynamatrix implements Cloneable {
                                 this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
                             }
                         }
-                        printStackTraceStderrOptional(rae)
+                        this.printStackTraceStderrOptional(rae, dsbc, stageName, sbName)
                         throw rae
                     } catch (RemotingSystemException rse) {
                         // Tends to happen with networking lags or agent crash, e.g.:
@@ -3147,7 +3133,7 @@ class Dynamatrix implements Cloneable {
                                 this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
                             }
                         }
-                        printStackTraceStderrOptional(rse)
+                        this.printStackTraceStderrOptional(rse, dsbc, stageName, sbName)
                         throw rse
                     } catch (IOException | ProxyException | AgentOfflineException /* | java.nio.file.DirectoryNotEmptyException | jenkins.util.io.CompositeIOException */ jioe) {
                         // Tends to happen with networking lags or agent crash, e.g.:
@@ -3199,7 +3185,7 @@ class Dynamatrix implements Cloneable {
                                 this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
                             }
                         }
-                        printStackTraceStderrOptional(jioe)
+                        this.printStackTraceStderrOptional(jioe, dsbc, stageName, sbName)
                         throw jioe
                     } catch (InterruptedException jlie) {
                         // Tends to happen if e.g. Jenkins restarted during build
@@ -3241,7 +3227,7 @@ class Dynamatrix implements Cloneable {
                                 this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
                             }
                         }
-                        printStackTraceStderrOptional(jlie)
+                        this.printStackTraceStderrOptional(jlie, dsbc, stageName, sbName)
                         throw jlie
                     } catch (GitException gex) {
                         // DNS unavailable, agent out of disk space
@@ -3294,7 +3280,7 @@ class Dynamatrix implements Cloneable {
                                 this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
                             }
                         }
-                        printStackTraceStderrOptional(gex)
+                        this.printStackTraceStderrOptional(gex, dsbc, stageName, sbName)
                         throw gex
                     } catch (Throwable t) {
                         // This exception may mean or not mean a retryable build failure:
@@ -3344,7 +3330,7 @@ class Dynamatrix implements Cloneable {
                             this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
                         }
 
-                        printStackTraceStderrOptional(t)
+                        this.printStackTraceStderrOptional(t, dsbc, stageName, sbName)
                         throw t
                     }
                     finally {
@@ -3611,4 +3597,18 @@ class Dynamatrix implements Cloneable {
         return parallelStages
     } // generateBuildParallelStages()
 
+    private void printStackTraceStderrOptional(Throwable t,
+            DynamatrixSingleBuildConfig dsbc, String stageName, String sbName) {
+        if (enableDebugSysprint) {
+            StringWriter errors = new StringWriter()
+            t.printStackTrace(new PrintWriter(errors))
+            System.err.println("[${script?.env?.BUILD_TAG}] " +
+                "[DEBUG]: DSBC requested " +
+                "for stage '${stageName}'" + sbName +
+                " threw an exception and got interim " +
+                "verdict '${dsbc.dsbcResultInterim}': " +
+                errors.toString()
+                )
+        }
+    }
 }
