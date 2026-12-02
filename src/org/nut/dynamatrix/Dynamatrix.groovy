@@ -2974,214 +2974,10 @@ class Dynamatrix implements Cloneable {
             // that all build scenarios succeeded in the end, even if we ran
             // more than 100% of originally planned job.
             if (true) { // scoping
-                def parstageCodeTmp = parstageCode
-
+                Closure parstageCodeTmp = parstageCode
                 parstageCode = {
-                    def parstageCompleted = false
-                    while (!parstageCompleted) {
-                        try {
-                            if (enableDebugSysprint)
-                              System.err.println("[${script?.env?.BUILD_TAG}] " +
-                                "[DEBUG]: DSBC requested " +
-                                "for stage '${stageName}'" + sbName +
-                                " starting...")
-
-                            parstageCodeTmp()
-                            // We might throw above, if not - handle the graceful end of stage here:
-
-                            if (enableDebugSysprint)
-                              System.err.println("[${script?.env?.BUILD_TAG}] " +
-                                "[DEBUG]: DSBC requested " +
-                                "for stage '${stageName}'" + sbName +
-                                " finished with verdict " +
-                                "'${dsbc.dsbcResultInterim}'")
-
-                            // might still be failed, just not re-thrown:
-                            switch (dsbc.dsbcResultInterim) {
-                                case [null, 'SUCCESS', 'STARTED', 'RESTARTED', 'COMPLETED', 'ABORTED_SAFE']:
-                                    if (true) { // scoping
-                                        // Calculated above in this method.
-                                        // Or try variant from buildMatrixCellCI:
-                                        String MATRIX_TAG = Utils.prepare_MATRIX_TAG(matrixTag, stageName)
-                                        String buildType = this.getBuildTypeFromGHNContext()
-                                        String msg = "'${buildType}' stage for ${MATRIX_TAG} passed after re-run: ${dsbc.dsbcResultInterim}"
-                                        // Only actually report if this context was previously
-                                        // known by GitHub (as any state)
-                                        script.infra.updateGithubStageStatus(stashName,
-                                            msg, 'SUCCESS', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
-                                            null //dsbc.getLatestDsbcResultLogUrl()
-                                        )
-                                    }
-                                    parstageCompleted = true
-                                    break
-
-                                case ['FAILURE', 'UNSTABLE', 'ABORTED', 'NOT_BUILT']:
-                                    if (true) { // scoping
-                                        // Calculated above in this method.
-                                        // Or try variant from buildMatrixCellCI:
-                                        String MATRIX_TAG = Utils.prepare_MATRIX_TAG(matrixTag, stageName)
-
-                                        String buildType = this.getBuildTypeFromGHNContext()
-                                        String msg = "'${buildType}' stage for ${MATRIX_TAG} did not pass: ${dsbc.dsbcResultInterim}"
-                                        script.infra.reportGithubStageStatus(stashName,
-                                                msg,
-                                                (/*Utils.isRetryableException(XXXXX) ? 'PENDING' : */'FAILURE'),
-                                                "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
-                                                dsbc.getLatestDsbcResultLogUrl())
-                                        parstageCompleted = true
-                                    }
-                                    break
-
-                                case ['AGENT_DISCONNECTED', 'AGENT_TIMEOUT', 'UNKNOWN']:
-                                    script.echo "[DEBUG]: DSBC requested " +
-                                        "for stage '${stageName}'" + sbName +
-                                        " finished with a verdict classified as " +
-                                        "'${dsbc.dsbcResultInterim}' - " +
-                                        "will re-schedule"
-                                    // continue to loop
-                                    break
-
-                                default:
-                                    script.echo "[DEBUG]: DSBC requested " +
-                                        "for stage '${stageName}'" + sbName +
-                                        " finished with unclassified verdict " +
-                                        "'${dsbc.dsbcResultInterim}' - " +
-                                        "will re-schedule"
-                                    // continue to loop
-                                    break
-                            }
-                        } catch (Throwable t) {
-                            if (enableDebugSysprint)
-                              System.err.println("[${script?.env?.BUILD_TAG}] " +
-                                "[DEBUG]: DSBC requested " +
-                                "for stage '${stageName}'" + sbName +
-                                " finished with verdict " +
-                                "'${dsbc.dsbcResultInterim}'" +
-                                "; a Throwable was caught: ${Utils.castString(t)}")
-
-                            String MATRIX_TAG = Utils.prepare_MATRIX_TAG(matrixTag, stageName)
-
-                            switch (dsbc.dsbcResultInterim) {
-                                case [null, 'SUCCESS', 'FAILURE', 'UNSTABLE', 'ABORTED', 'NOT_BUILT']:
-                                    script.echo "[DEBUG]: DSBC requested " +
-                                        "for stage '${stageName}'" + sbName +
-                                        " finished with standard verdict " +
-                                        "'${dsbc.dsbcResultInterim}' but a " +
-                                        "Throwable was caught: ${Utils.castString(t)}"
-
-                                    if (!(dsbc.dsbcResultInterim in [null, 'SUCCESS']) && !(Utils.isRetryableException(t))) {
-                                        // Retryable: are shellcheck retried faults in this reporting category or above?
-                                        try {
-                                            String buildType = this.getBuildTypeFromGHNContext()
-                                            script.infra.reportGithubStageStatus(stashName,
-                                                "'${buildType}' stage for ${MATRIX_TAG} did not pass: ${dsbc.dsbcResultInterim}",
-                                                'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
-                                                dsbc.getLatestDsbcResultLogUrl())
-                                        } catch (Throwable tt) {
-                                            script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
-                                        }
-                                    }
-
-                                    if (dsbc.dsbcResultInterim == null
-                                        && t instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException
-                                    ) {
-                                        script.echo "[DEBUG]: Considering this stage deliberately aborted by script (e.g. timeout) or admin (e.g. obsoleted source)"
-                                        dsbc.dsbcResultInterim = 'ABORTED'
-                                    }
-
-                                    parstageCompleted = true
-                                    break
-
-                                case ['STARTED', 'RESTARTED', 'COMPLETED', 'ABORTED_SAFE',
-                                      'hudson.remoting.RequestAbortedException',
-                                      'hudson.remoting.RemotingSystemException',
-                                      'java.io.IOException',
-                                      'java.lang.InterruptedException'
-                                     ]:
-                                    script.echo "[DEBUG]: DSBC requested " +
-                                        "for stage '${stageName}'" + sbName +
-                                        " finished somehow with unexpected verdict " +
-                                        "'${dsbc.dsbcResultInterim}' and a " +
-                                        "Throwable was caught: ${Utils.castString(t)}"
-
-                                    if (!(dsbc.dsbcResultInterim in ['STARTED', 'RESTARTED', 'COMPLETED', 'ABORTED_SAFE'])) {
-                                        try {
-                                            String buildType = this.getBuildTypeFromGHNContext()
-                                            script.infra.reportGithubStageStatus(stashName,
-                                                "'${buildType}' stage for ${MATRIX_TAG} finished somehow " +
-                                                "with unexpected verdict: ${dsbc.dsbcResultInterim}",
-                                                'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
-                                                dsbc.getLatestDsbcResultLogUrl())
-                                        } catch (Throwable tt) {
-                                            script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
-                                        }
-                                    }
-
-                                    parstageCompleted = true
-                                    break
-
-                                case ['hudson.AbortException']:
-                                    script.echo "[DEBUG]: DSBC requested " +
-                                        "for stage '${stageName}'" + sbName +
-                                        " finished with abortion verdict " +
-                                        "'${dsbc.dsbcResultInterim}' and a " +
-                                        "Throwable was caught: ${Utils.castString(t)}"
-
-                                    try {
-                                        String buildType = this.getBuildTypeFromGHNContext()
-                                        script.infra.reportGithubStageStatus(stashName,
-                                            "'${buildType}' stage for ${MATRIX_TAG} finished " +
-                                            "with abortion verdict: ${dsbc.dsbcResultInterim}",
-                                            'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
-                                            dsbc.getLatestDsbcResultLogUrl())
-                                    } catch (Throwable tt) {
-                                        script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
-                                    }
-
-                                    parstageCompleted = true
-                                    break
-
-                                case ['AGENT_DISCONNECTED', 'AGENT_TIMEOUT', 'UNKNOWN']:
-                                    script.echo "[DEBUG]: DSBC requested " +
-                                        "for stage '${stageName}'" + sbName +
-                                        " finished with a verdict classified as " +
-                                        "'${dsbc.dsbcResultInterim}' - " +
-                                        "will re-schedule"
-                                    // continue to loop
-                                    break
-
-                                default:
-                                    script.echo "[DEBUG]: DSBC requested " +
-                                        "for stage '${stageName}'" + sbName +
-                                        " finished with unclassified verdict " +
-                                        "'${dsbc.dsbcResultInterim}' - " +
-                                        "aborting the stage-running loop; a " +
-                                        "Throwable was caught: ${Utils.castString(t)}"
-
-                                    try {
-                                        String buildType = this.getBuildTypeFromGHNContext()
-                                        script.infra.reportGithubStageStatus(stashName,
-                                            "'${buildType}' stage for ${MATRIX_TAG} finished " +
-                                            "with unclassified verdict: ${dsbc.dsbcResultInterim}",
-                                            'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
-                                            dsbc.getLatestDsbcResultLogUrl())
-                                    } catch (Throwable tt) {
-                                        script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
-                                    }
-
-                                    // DO NOT continue to loop
-                                    parstageCompleted = true
-                                    // Forward the diagnosis to Jenkins
-                                    throw t
-                                    break
-                            } // switch
-                        } // catch
-
-                        if (!parstageCompleted) {
-                            // even if we would loop, not too intensively please
-                            script.sleep(10)
-                        }
-                    } // while
+                    this.runParstageWithRetry(parstageCodeTmp, dsbc, stageName, sbName,
+                        matrixTag, stashName)
                 } // new parstageCode
             }
 
@@ -3191,6 +2987,216 @@ class Dynamatrix implements Cloneable {
 
         return parallelStages
     } // generateBuildParallelStages()
+
+    private void runParstageWithRetry(Closure parstageCodeTmp,
+            DynamatrixSingleBuildConfig dsbc, String stageName, String sbName,
+            String matrixTag, String stashName) {
+        boolean parstageCompleted = false
+        while (!parstageCompleted) {
+            try {
+                if (this.enableDebugSysprint)
+                  System.err.println("[${this.script?.env?.BUILD_TAG}] " +
+                    "[DEBUG]: DSBC requested " +
+                    "for stage '${stageName}'" + sbName +
+                    " starting...")
+
+                parstageCodeTmp()
+                // We might throw above, if not - handle the graceful end of stage here:
+
+                if (this.enableDebugSysprint)
+                  System.err.println("[${this.script?.env?.BUILD_TAG}] " +
+                    "[DEBUG]: DSBC requested " +
+                    "for stage '${stageName}'" + sbName +
+                    " finished with verdict " +
+                    "'${dsbc.dsbcResultInterim}'")
+
+                // might still be failed, just not re-thrown:
+                switch (dsbc.dsbcResultInterim) {
+                    case [null, 'SUCCESS', 'STARTED', 'RESTARTED', 'COMPLETED', 'ABORTED_SAFE']:
+                        if (true) { // scoping
+                            // Calculated above in this method.
+                            // Or try variant from buildMatrixCellCI:
+                            String MATRIX_TAG = Utils.prepare_MATRIX_TAG(matrixTag, stageName)
+                            String buildType = this.getBuildTypeFromGHNContext()
+                            String msg = "'${buildType}' stage for ${MATRIX_TAG} passed after re-run: ${dsbc.dsbcResultInterim}"
+                            // Only actually report if this context was previously
+                            // known by GitHub (as any state)
+                            this.script.infra.updateGithubStageStatus(stashName,
+                                msg, 'SUCCESS', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
+                                null //dsbc.getLatestDsbcResultLogUrl()
+                            )
+                        }
+                        parstageCompleted = true
+                        break
+
+                    case ['FAILURE', 'UNSTABLE', 'ABORTED', 'NOT_BUILT']:
+                        if (true) { // scoping
+                            // Calculated above in this method.
+                            // Or try variant from buildMatrixCellCI:
+                            String MATRIX_TAG = Utils.prepare_MATRIX_TAG(matrixTag, stageName)
+
+                            String buildType = this.getBuildTypeFromGHNContext()
+                            String msg = "'${buildType}' stage for ${MATRIX_TAG} did not pass: ${dsbc.dsbcResultInterim}"
+                            this.script.infra.reportGithubStageStatus(stashName,
+                                    msg,
+                                    (/*Utils.isRetryableException(XXXXX) ? 'PENDING' : */'FAILURE'),
+                                    "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
+                                    dsbc.getLatestDsbcResultLogUrl())
+                            parstageCompleted = true
+                        }
+                        break
+
+                    case ['AGENT_DISCONNECTED', 'AGENT_TIMEOUT', 'UNKNOWN']:
+                        this.script.echo "[DEBUG]: DSBC requested " +
+                            "for stage '${stageName}'" + sbName +
+                            " finished with a verdict classified as " +
+                            "'${dsbc.dsbcResultInterim}' - " +
+                            "will re-schedule"
+                        // continue to loop
+                        break
+
+                    default:
+                        this.script.echo "[DEBUG]: DSBC requested " +
+                            "for stage '${stageName}'" + sbName +
+                            " finished with unclassified verdict " +
+                            "'${dsbc.dsbcResultInterim}' - " +
+                            "will re-schedule"
+                        // continue to loop
+                        break
+                }
+            } catch (Throwable t) {
+                if (this.enableDebugSysprint)
+                  System.err.println("[${this.script?.env?.BUILD_TAG}] " +
+                    "[DEBUG]: DSBC requested " +
+                    "for stage '${stageName}'" + sbName +
+                    " finished with verdict " +
+                    "'${dsbc.dsbcResultInterim}'" +
+                    "; a Throwable was caught: ${Utils.castString(t)}")
+
+                String MATRIX_TAG = Utils.prepare_MATRIX_TAG(matrixTag, stageName)
+
+                switch (dsbc.dsbcResultInterim) {
+                    case [null, 'SUCCESS', 'FAILURE', 'UNSTABLE', 'ABORTED', 'NOT_BUILT']:
+                        this.script.echo "[DEBUG]: DSBC requested " +
+                            "for stage '${stageName}'" + sbName +
+                            " finished with standard verdict " +
+                            "'${dsbc.dsbcResultInterim}' but a " +
+                            "Throwable was caught: ${Utils.castString(t)}"
+
+                        if (!(dsbc.dsbcResultInterim in [null, 'SUCCESS']) && !(Utils.isRetryableException(t))) {
+                            // Retryable: are shellcheck retried faults in this reporting category or above?
+                            try {
+                                String buildType = this.getBuildTypeFromGHNContext()
+                                this.script.infra.reportGithubStageStatus(stashName,
+                                    "'${buildType}' stage for ${MATRIX_TAG} did not pass: ${dsbc.dsbcResultInterim}",
+                                    'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
+                                    dsbc.getLatestDsbcResultLogUrl())
+                            } catch (Throwable tt) {
+                                this.script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
+                            }
+                        }
+
+                        if (dsbc.dsbcResultInterim == null
+                            && t instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException
+                        ) {
+                            this.script.echo "[DEBUG]: Considering this stage deliberately aborted by script (e.g. timeout) or admin (e.g. obsoleted source)"
+                            dsbc.dsbcResultInterim = 'ABORTED'
+                        }
+
+                        parstageCompleted = true
+                        break
+
+                    case ['STARTED', 'RESTARTED', 'COMPLETED', 'ABORTED_SAFE',
+                          'hudson.remoting.RequestAbortedException',
+                          'hudson.remoting.RemotingSystemException',
+                          'java.io.IOException',
+                          'java.lang.InterruptedException'
+                         ]:
+                        this.script.echo "[DEBUG]: DSBC requested " +
+                            "for stage '${stageName}'" + sbName +
+                            " finished somehow with unexpected verdict " +
+                            "'${dsbc.dsbcResultInterim}' and a " +
+                            "Throwable was caught: ${Utils.castString(t)}"
+
+                        if (!(dsbc.dsbcResultInterim in ['STARTED', 'RESTARTED', 'COMPLETED', 'ABORTED_SAFE'])) {
+                            try {
+                                String buildType = this.getBuildTypeFromGHNContext()
+                                this.script.infra.reportGithubStageStatus(stashName,
+                                    "'${buildType}' stage for ${MATRIX_TAG} finished somehow " +
+                                    "with unexpected verdict: ${dsbc.dsbcResultInterim}",
+                                    'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
+                                    dsbc.getLatestDsbcResultLogUrl())
+                            } catch (Throwable tt) {
+                                this.script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
+                            }
+                        }
+
+                        parstageCompleted = true
+                        break
+
+                    case ['hudson.AbortException']:
+                        this.script.echo "[DEBUG]: DSBC requested " +
+                            "for stage '${stageName}'" + sbName +
+                            " finished with abortion verdict " +
+                            "'${dsbc.dsbcResultInterim}' and a " +
+                            "Throwable was caught: ${Utils.castString(t)}"
+
+                        try {
+                            String buildType = this.getBuildTypeFromGHNContext()
+                            this.script.infra.reportGithubStageStatus(stashName,
+                                "'${buildType}' stage for ${MATRIX_TAG} finished " +
+                                "with abortion verdict: ${dsbc.dsbcResultInterim}",
+                                'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
+                                dsbc.getLatestDsbcResultLogUrl())
+                        } catch (Throwable tt) {
+                            this.script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
+                        }
+
+                        parstageCompleted = true
+                        break
+
+                    case ['AGENT_DISCONNECTED', 'AGENT_TIMEOUT', 'UNKNOWN']:
+                        this.script.echo "[DEBUG]: DSBC requested " +
+                            "for stage '${stageName}'" + sbName +
+                            " finished with a verdict classified as " +
+                            "'${dsbc.dsbcResultInterim}' - " +
+                            "will re-schedule"
+                        // continue to loop
+                        break
+
+                    default:
+                        this.script.echo "[DEBUG]: DSBC requested " +
+                            "for stage '${stageName}'" + sbName +
+                            " finished with unclassified verdict " +
+                            "'${dsbc.dsbcResultInterim}' - " +
+                            "aborting the stage-running loop; a " +
+                            "Throwable was caught: ${Utils.castString(t)}"
+
+                        try {
+                            String buildType = this.getBuildTypeFromGHNContext()
+                            this.script.infra.reportGithubStageStatus(stashName,
+                                "'${buildType}' stage for ${MATRIX_TAG} finished " +
+                                "with unclassified verdict: ${dsbc.dsbcResultInterim}",
+                                'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
+                                dsbc.getLatestDsbcResultLogUrl())
+                        } catch (Throwable tt) {
+                            this.script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
+                        }
+
+                        // DO NOT continue to loop
+                        parstageCompleted = true
+                        // Forward the diagnosis to Jenkins
+                        throw t
+                        break
+                } // switch
+            } // catch
+
+            if (!parstageCompleted) {
+                // even if we would loop, not too intensively please
+                this.script.sleep(10)
+            }
+        } // while
+    }
 
     private void handleFlowInterruptedException(FlowInterruptedException fex,
             DynamatrixSingleBuildConfig dsbc, String stageName, String sbName) {
