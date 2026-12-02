@@ -289,6 +289,17 @@ matrices keep separate entries. Jenkins Badge API versions that can update
 summaries show the current matrix progress; older append-only summary APIs
 receive only the final summary to avoid leaving a trail of interim snapshots.
 
+Transient agent and filesystem failures
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Retryable agent and workspace exceptions are recorded as `AGENT_DISCONNECTED`
+and the matrix cell is rescheduled. This includes actual networking problems,
+memory or filesystem space exhaustion, as well as less common troubles like
+filesystem iteration failures reported e.g. due to a stale NFS file handle.
+
+They are not treated as unknown stage failures, nor as final test failures
+related to the quality of the code being evaluated.
+
 Low-level prepareDynamatrix() usage
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
