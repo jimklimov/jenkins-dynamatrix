@@ -3283,55 +3283,8 @@ class Dynamatrix implements Cloneable {
                         this.printStackTraceStderrOptional(gex, dsbc, stageName, sbName)
                         throw gex
                     } catch (Throwable t) {
-                        // This exception may mean or not mean a retryable build failure:
-                        String retryableVerdict = Utils.retryableExceptionVerdict(t)
-
-                        // This attempt has definitely completed, successfully or not.
-                        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
-                        if (retryableVerdict != null) {
-                            // Something known after all, not a DEBUG-EXC-UNKNOWN:
-                            dsbc.thisDynamatrix?.countStagesIncrement(retryableVerdict, stageName + sbName)
-                            dsbc.dsbcResultInterim = retryableVerdict
-                            script.echo "[WARNING] A DSBC stage running on node " +
-                                "'${script.env?.NODE_NAME}' requested for stage '${stageName}'" + sbName +
-                                " threw a retryable exception and was classified as ${retryableVerdict}: " +
-                                Utils.castString(t)
-                        } else {
-                            // No idea what happened (that's for devops to research), but this
-                            // stage has definitely completed, and not in a successful fashion....
-                            dsbc.thisDynamatrix?.countStagesIncrement('DEBUG-EXC-UNKNOWN: ' + Utils.castString(t), stageName + sbName)
-                            dsbc.thisDynamatrix?.countStagesIncrement('FAILURE', stageName + sbName)
-
-                            // FIXME? Keep the report here (another in finally) for good measure?
-                            dsbc.thisDynamatrix?.updateProgressBadge(false, rememberClones)
-                            dsbc.dsbcResultInterim = 'Throwable'
-
-                            String tRes = "Got a Throwable not classified specifically: " +
-                                "Message: " + t.getMessage() +
-                                "; Cause: " + t.getCause() +
-                                "; toString: " + Utils.castString(t)
-
-                            def msgEx =
-                                "[DEBUG] A DSBC stage running on node " +
-                                "'${script.env?.NODE_NAME}' requested " +
-                                "for stage '${stageName}'" + sbName +
-                                " completed with an exception:\n" +
-                                tRes
-
-                            if (dsbc.enableDebugTraceFailures) {
-                                StringWriter errors = new StringWriter()
-                                t.printStackTrace(new PrintWriter(errors))
-                                script.echo "[DEBUG] " + msgEx +
-                                    "\nDetailed trace: " + errors.toString()
-                            } else {
-                                script.echo "[ERROR] " + msgEx
-                            }
-
-                            this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
-                        }
-
-                        this.printStackTraceStderrOptional(t, dsbc, stageName, sbName)
-                        throw t
+                        this.handleUnhandledBuildException(t, dsbc, stageName, sbName,
+                            rememberClones, badgeImageDSBCcaughtException)
                     }
                     finally {
                         // Also update after ending a matrix cell, successfully or not
@@ -3596,6 +3549,61 @@ class Dynamatrix implements Cloneable {
 
         return parallelStages
     } // generateBuildParallelStages()
+
+    /** Handle exceptions not matched by the stage-specific catch clauses. */
+    private void handleUnhandledBuildException(Throwable t,
+            DynamatrixSingleBuildConfig dsbc, String stageName, String sbName,
+            Boolean rememberClones, String badgeImageDSBCcaughtException) {
+        // This exception may mean or not mean a retryable build failure:
+        String retryableVerdict = Utils.retryableExceptionVerdict(t)
+
+        // This attempt has definitely completed, successfully or not.
+        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
+        if (retryableVerdict != null) {
+            // Something known after all, not a DEBUG-EXC-UNKNOWN:
+            dsbc.thisDynamatrix?.countStagesIncrement(retryableVerdict, stageName + sbName)
+            dsbc.dsbcResultInterim = retryableVerdict
+            script.echo "[WARNING] A DSBC stage running on node " +
+                "'${script.env?.NODE_NAME}' requested for stage '${stageName}'" + sbName +
+                " threw a retryable exception and was classified as ${retryableVerdict}: " +
+                Utils.castString(t)
+        } else {
+            // No idea what happened (that's for devops to research), but this
+            // stage has definitely completed, and not in a successful fashion....
+            dsbc.thisDynamatrix?.countStagesIncrement('DEBUG-EXC-UNKNOWN: ' + Utils.castString(t), stageName + sbName)
+            dsbc.thisDynamatrix?.countStagesIncrement('FAILURE', stageName + sbName)
+
+            // FIXME? Keep the report here (another in finally) for good measure?
+            dsbc.thisDynamatrix?.updateProgressBadge(false, rememberClones)
+            dsbc.dsbcResultInterim = 'Throwable'
+
+            String tRes = "Got a Throwable not classified specifically: " +
+                "Message: " + t.getMessage() +
+                "; Cause: " + t.getCause() +
+                "; toString: " + Utils.castString(t)
+
+            def msgEx =
+                "[DEBUG] A DSBC stage running on node " +
+                "'${script.env?.NODE_NAME}' requested " +
+                "for stage '${stageName}'" + sbName +
+                " completed with an exception:\n" +
+                tRes
+
+            if (dsbc.enableDebugTraceFailures) {
+                StringWriter errors = new StringWriter()
+                t.printStackTrace(new PrintWriter(errors))
+                script.echo "[DEBUG] " + msgEx +
+                    "\nDetailed trace: " + errors.toString()
+            } else {
+                script.echo "[ERROR] " + msgEx
+            }
+
+            this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
+        }
+
+        this.printStackTraceStderrOptional(t, dsbc, stageName, sbName)
+        throw t
+    }
 
     private void printStackTraceStderrOptional(Throwable t,
             DynamatrixSingleBuildConfig dsbc, String stageName, String sbName) {
