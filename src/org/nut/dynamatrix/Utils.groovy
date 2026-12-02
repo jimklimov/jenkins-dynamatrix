@@ -116,8 +116,12 @@ class Utils {
     }
 
     /**
-     * @return true if the exception is likely a networking or agent failure
-     * that can be retried by Dynamatrix.groovy (based on its catch blocks).
+     * Analyze text associated with the {@link Throwable} object (its message,
+     * possibly stack trace) to decide if it is likely a networking or agent
+     * failure that can be retried by Dynamatrix.groovy (based on its try/catch
+     * blocks).
+     * @return {@code true} if the exception seems retryable
+     * @see #retryableExceptionVerdict
      */
     @NonCPS
     public static boolean isRetryableException(Throwable t) {
@@ -145,6 +149,16 @@ class Utils {
             ts.contains("hudson.remoting.ChannelClosedException"))
             return true
         return false
+    }
+
+    /**
+     * Shortcut for {@link #isRetryableException}.
+     * @return either a {@code null} {@link String},
+     *         or {@code "AGENT_DISCONNECTED"}.
+     */
+    @NonCPS
+    public static String retryableExceptionVerdict(Throwable t) {
+        return isRetryableException(t) ? 'AGENT_DISCONNECTED' : null
     }
 
     @NonCPS
