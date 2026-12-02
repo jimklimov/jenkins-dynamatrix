@@ -62,6 +62,8 @@ class dynamatrixGlobalState {
     static Boolean enableDebugMilestones = true
     /** @see #enableDebugTrace */
     static Boolean enableDebugMilestonesDetails = false
+    /** Show low-volume elapsed-time progress through build configuration discovery. */
+    static Boolean enableDebugDiscoveryProgressHighlights = false
 
     /** (Duplicate) Debug of some key troubleshooting
      * points to System.(out|err).println? */

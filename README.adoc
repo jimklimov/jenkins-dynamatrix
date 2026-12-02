@@ -642,6 +642,13 @@ if ( env?.BRANCH_NAME ==~ /.*fightwarn.*/ )
 dynamatrixPipeline(dynacfgBase, dynacfgPipeline)
 ```
 
+For a lower-volume timed view of build-configuration discovery, enable
+`dynamatrixGlobalState.enableDebugDiscoveryProgressHighlights`. It reports
+elapsed time and candidate counts for the major discovery phases, including
+the number and aggregate duration of unique `nodesByLabel` lookups, without
+printing each candidate. The same setting can be enabled on one `Dynamatrix`
+instance through `enableDebugDiscoveryProgressHighlights`.
+
 You can also paste `resources/gist-queue-stats.groovy` into your Jenkins
 instance scripting console at `${JENKINS_URL}/script` to help analyze
 the Jenkins-Dynamatrix queue pressure during long CI runs (how many items

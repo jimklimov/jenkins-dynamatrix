@@ -80,6 +80,8 @@ class Dynamatrix implements Cloneable {
     /** Have some defaults, if only to have all expected fields defined */
     public boolean enableDebugMilestonesDetails = dynamatrixGlobalState.enableDebugMilestonesDetails
     /** Have some defaults, if only to have all expected fields defined */
+    public boolean enableDebugDiscoveryProgressHighlights = dynamatrixGlobalState.enableDebugDiscoveryProgressHighlights
+    /** Have some defaults, if only to have all expected fields defined */
     public boolean enableDebugSysprint = dynamatrixGlobalState.enableDebugSysprint
 
     private boolean reportedTooManyRestarts = false
@@ -894,6 +896,7 @@ class Dynamatrix implements Cloneable {
         this.enableDebugErrors = dynamatrixGlobalState.enableDebugErrors
         this.enableDebugMilestones = dynamatrixGlobalState.enableDebugMilestones
         this.enableDebugMilestonesDetails = dynamatrixGlobalState.enableDebugMilestonesDetails
+        this.enableDebugDiscoveryProgressHighlights = dynamatrixGlobalState.enableDebugDiscoveryProgressHighlights
         this.enableDebugSysprint = dynamatrixGlobalState.enableDebugSysprint
 
         if (this.shouldDebugTrace()) {
@@ -1363,6 +1366,11 @@ class Dynamatrix implements Cloneable {
         return ( (this.enableDebugMilestonesDetails || this.enableDebugTrace) && this.script != null)
     }
 
+    @NonCPS
+    public boolean shouldDebugDiscoveryProgressHighlights() {
+        return (this.enableDebugDiscoveryProgressHighlights && this.script != null)
+    }
+
     /**
      * Extreme debugging, from groovy to system printouts (e.g. to
      * Jenkins server logs); this.script is not required in this case.
@@ -1760,6 +1768,8 @@ class Dynamatrix implements Cloneable {
         boolean debugTraceResolver = this.shouldDebugTraceResolver()
         boolean debugMilestones = this.shouldDebugMilestones()
         boolean debugMilestonesDetails = this.shouldDebugMilestonesDetails()
+        boolean discoveryProgress = this.shouldDebugDiscoveryProgressHighlights()
+        long discoveryStartedAt = discoveryProgress ? System.nanoTime() : 0L
 
         // Use a separate copy of the configuration for this build
         // since different scenarios may be customized - although
@@ -1854,6 +1864,14 @@ class Dynamatrix implements Cloneable {
             dynacfgBuild.dynamatrixAxesCommonOpts += Utils.cartesianSquared(dynacfgBuild.dynamatrixAxesCommonOptsCartesian)
         }
 
+        if (discoveryProgress) {
+            this.script.println "[DISCOVERY-PROGRESS] setup and axis expansion took " +
+                ((System.nanoTime() - discoveryStartedAt) / 1000000L) + " ms; dimensions: " +
+                "build labels=${buildLabelsAgentsBuild.size()}, virtual axes=${virtualAxes.size()}, " +
+                "common env=${dynacfgBuild.dynamatrixAxesCommonEnv.size()}, " +
+                "common opts=${dynacfgBuild.dynamatrixAxesCommonOpts.size()}"
+        }
+
         // Uncomment this to enforce debugging from this point on:
         //this.enableDebugTrace = true
         //dynamatrixGlobalState.enableDebugTrace = true
@@ -1906,6 +1924,8 @@ class Dynamatrix implements Cloneable {
 
         // Quick safe pre-filter, in case that user-provided constraints
         // only impact one type of axis:
+        long quickPrefilterStartedAt = discoveryProgress ? System.nanoTime() : 0L
+        int quickPrefilterRemoved = 0
         if (dynacfgBuild.excludeCombos.size() > 0) {
             if (debugMilestonesDetails) this.script.println "[DEBUG] generateBuildConfigSet(): quick cleanup: excludeCombos: ${dynacfgBuild.excludeCombos}"
 
@@ -1995,6 +2015,17 @@ class Dynamatrix implements Cloneable {
 
             }
 
+            quickPrefilterRemoved = removed
+
+        }
+
+        if (discoveryProgress) {
+            this.script.println "[DISCOVERY-PROGRESS] quick exclusion prefilter took " +
+                ((System.nanoTime() - quickPrefilterStartedAt) / 1000000L) + " ms; removed " +
+                "${quickPrefilterRemoved} direct axis values; remaining dimensions: " +
+                "build labels=${buildLabelsAgentsBuild.size()}, virtual axes=${virtualAxes.size()}, " +
+                "common env=${dynacfgBuild.dynamatrixAxesCommonEnv.size()}, " +
+                "common opts=${dynacfgBuild.dynamatrixAxesCommonOpts.size()}"
         }
 
         // Uncomment here to trace just the exclusions
@@ -2007,8 +2038,13 @@ class Dynamatrix implements Cloneable {
         // Finally, combine all we have (and remove what we do not want to have)
         Integer removedTotal = 0
         Integer allowedToFailTotal = 0
+        long candidateConstructionElapsedNanos = 0L
+        long constraintFilteringElapsedNanos = 0L
+        int candidateCountBeforeFiltering = 0
+        int candidateCountAfterFiltering = 0
         Set<DynamatrixSingleBuildConfig> dsbcSet = []
         buildLabelsAgentsBuild.keySet().each() {String ble ->
+            long candidateConstructionStartedAt = discoveryProgress ? System.nanoTime() : 0L
             // We can generate numerous build configs below that
             // would all require this (or identical) agent by its
             // build label expression, so prepare the shared part:
@@ -2237,6 +2273,11 @@ class Dynamatrix implements Cloneable {
             }
             dsbcBleSet = dsbcBleSetWithStd
 
+            if (discoveryProgress) {
+                candidateConstructionElapsedNanos += System.nanoTime() - candidateConstructionStartedAt
+                candidateCountBeforeFiltering += dsbcBleSet.size()
+            }
+
             if (debugMilestonesDetails) {
                 this.script.println "[DEBUG] generateBuildConfigSet(): BEFORE EXCLUSIONS: collected ${dsbcBleSet.size()} combos for individual builds with agent build label expression '${ble}'"
                 dsbcBleSet.each() {DynamatrixSingleBuildConfig dsbcBleTmp ->
@@ -2250,6 +2291,7 @@ class Dynamatrix implements Cloneable {
             // exclusion combinations might only make sense in some corner
             // cases (e.g. don't want this "compiler + Crevision" on that OS,
             // but want it on another)
+            long constraintFilteringStartedAt = discoveryProgress ? System.nanoTime() : 0L
             if (dynacfgBuild.excludeCombos.size() > 0) {
                 def tmp = dsbcBleSet.clone()
                 tmp.each() {DynamatrixSingleBuildConfig dsbcBleTmp ->
@@ -2281,6 +2323,11 @@ class Dynamatrix implements Cloneable {
                 }
             }
 
+            if (discoveryProgress) {
+                constraintFilteringElapsedNanos += System.nanoTime() - constraintFilteringStartedAt
+                candidateCountAfterFiltering += dsbcBleSet.size()
+            }
+
             dsbcSet += dsbcBleSet
             removedTotal += removedBle
             allowedToFailTotal += allowedToFailBle
@@ -2296,6 +2343,16 @@ class Dynamatrix implements Cloneable {
                 this.script.println "[DEBUG] generateBuildConfigSet(): ${dsbcBleSet.size()} candidates collected for label ${ble} which should succeed"
             }
 
+        }
+
+        if (discoveryProgress) {
+            this.script.println "[DISCOVERY-PROGRESS] candidate construction and version resolution took " +
+                "${candidateConstructionElapsedNanos / 1000000L} ms across ${buildLabelsAgentsBuild.size()} " +
+                "build-label expressions; ${candidateCountBeforeFiltering} candidates before filtering"
+            this.script.println "[DISCOVERY-PROGRESS] full-config constraint matching took " +
+                "${constraintFilteringElapsedNanos / 1000000L} ms; ${candidateCountAfterFiltering} candidates " +
+                "remain after exclusions/allowed-failure handling (${removedTotal} removed, " +
+                "${allowedToFailTotal} allowed-failure matches)"
         }
 
         // Do some post-processing related to requiredNodelabels and
@@ -2367,6 +2424,11 @@ class Dynamatrix implements Cloneable {
                     (dynacfgBuild.runAllowedFailure ? "" : "not ") + "run"
             }
             this.script.println msg
+        }
+
+        if (discoveryProgress) {
+            this.script.println "[DISCOVERY-PROGRESS] generateBuildConfigSet complete in " +
+                "${(System.nanoTime() - discoveryStartedAt) / 1000000L} ms; returned ${dsbcSet.size()} configs"
         }
 
         if (debugMilestonesDetails) {
