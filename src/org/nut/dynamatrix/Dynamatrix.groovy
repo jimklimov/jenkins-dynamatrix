@@ -2363,10 +2363,14 @@ class Dynamatrix implements Cloneable {
         // still matching, append the constraint to that combo; but
         // if there are zero matches with the constraint considered,
         // remove the combo from proposals.
+        long nodeLabelFilteringStartedAt = discoveryProgress ? System.nanoTime() : 0L
+        long nodeLabelLookupElapsedNanos = 0L
+        int nodeLabelLookupCount = 0
+        int nodeLabelCacheHitCount = 0
+        int nodeLabelRemoved = 0
         def constraintsNodelabels = dynacfgBuild.getConstraintsNodelabels()
         if (Utils.isStringNotEmpty(constraintsNodelabels)) {
             if (debugMilestonesDetails) this.script.println "[DEBUG] generateBuildConfigSet(): post-processing selected combos with additional Node Labels constraints: (per-DSBC-label) ${constraintsNodelabels}"
-            def removedCNL = 0
 
             // Avoid deleting from the Set instance that we are iterating
             Set<DynamatrixSingleBuildConfig> tmp = []
@@ -2378,9 +2382,15 @@ class Dynamatrix implements Cloneable {
                 List nodeList
                 if (nodeListCache.containsKey(blec)) {
                     nodeList = nodeListCache[blec]
+                    if (discoveryProgress) nodeLabelCacheHitCount++
                 } else {
+                    long nodeLabelLookupStartedAt = discoveryProgress ? System.nanoTime() : 0L
                     nodeList = this.script.nodesByLabel (label: blec, offline: true)
                     nodeListCache[blec] = nodeList
+                    if (discoveryProgress) {
+                        nodeLabelLookupCount++
+                        nodeLabelLookupElapsedNanos += System.nanoTime() - nodeLabelLookupStartedAt
+                    }
                 }
 
                 if (nodeList.size() > 0) {
@@ -2392,13 +2402,25 @@ class Dynamatrix implements Cloneable {
                 } else {
                     // Drop this combo as we can not run it anyway
                     dsbc.isExcluded = true
-                    removedCNL++
+                    nodeLabelRemoved++
                     if (debugMilestonesDetails) this.script.println "[DEBUG] generateBuildConfigSet(): excluded combo: ${dsbc}\nwith Node Labels constraints: (${dsbc.buildLabelExpression}) ${constraintsNodelabels}"
                 }
             }
             dsbcSet = tmp
 
-            if (debugMilestonesDetails) this.script.println "[DEBUG] generateBuildConfigSet(): excluded ${removedCNL} build combos due to additional Node Labels constraints"
+            if (debugMilestonesDetails) this.script.println "[DEBUG] generateBuildConfigSet(): excluded ${nodeLabelRemoved} build combos due to additional Node Labels constraints"
+        }
+
+        if (discoveryProgress) {
+            if (Utils.isStringNotEmpty(constraintsNodelabels)) {
+                this.script.println "[DISCOVERY-PROGRESS] node-label constraint filtering took " +
+                    "${(System.nanoTime() - nodeLabelFilteringStartedAt) / 1000000L} ms; " +
+                    "${nodeLabelLookupCount} unique nodesByLabel lookups took " +
+                    "${nodeLabelLookupElapsedNanos / 1000000L} ms; reused cached results " +
+                    "${nodeLabelCacheHitCount} times; removed ${nodeLabelRemoved} configs"
+            } else {
+                this.script.println "[DISCOVERY-PROGRESS] node-label constraint filtering skipped (no constraints)"
+            }
         }
 
         if (Utils.isMapNotEmpty(dynacfgBuild.dsbcStageTimeoutSettings)) {
