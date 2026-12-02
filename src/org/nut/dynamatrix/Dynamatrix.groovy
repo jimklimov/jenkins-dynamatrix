@@ -2859,88 +2859,9 @@ class Dynamatrix implements Cloneable {
             // Support accounting of slowBuild scenario outcomes
             if (true) { // scoping
                 Closure payloadTmp = payload
-
                 payload = {
-                    dsbc.startNewAttempt()
-                    if (dsbc.dsbcResultInterim == null) {
-                        dsbc.thisDynamatrix?.countStagesIncrement('STARTED', stageName + sbName)
-                    } else {
-                        String msgRestart = "[WARNING] Re-starting " +
-                            "DSBC requested for stage '" + stageName + sbName +
-                            "' which ended with '${dsbc.dsbcResultInterim}' " +
-                            "on a previous attempt"
-                        script.echo msgRestart
-                        if (enableDebugSysprint) System.out.println("[${script?.env?.BUILD_TAG}] " + msgRestart)
-                        this.createSummary(msgRestart, null, "${dsbc.objectID}-restarted-${dsbc.startCount}")
-                        dsbc.thisDynamatrix?.countStagesIncrement('RESTARTED', stageName + sbName)
-                        dsbc.dsbcResultInterim = null
-                    }
-
-                    // Create or update the yellow-box (badge) report when beginning a matrix cell
-                    dsbc.thisDynamatrix?.updateProgressBadge(false, rememberClones)
-                    try {
-                        def payloadRes = payloadTmp()
-                        if (this.shouldDebugTrace())
-                            this.script?.echo "countStagesIncrement(): some verdict after payload, no exception"
-                        if (dsbc.dsbcResult != null) {
-                            dsbc.thisDynamatrix?.countStagesIncrement(dsbc.dsbcResult, stageName + sbName)
-                            dsbc.dsbcResultInterim = dsbc.dsbcResult.toString()
-                        } else {
-                            if (dsbc.thisDynamatrix?.@trackStageResults?.containsKey(stageName)
-                            &&  dsbc.thisDynamatrix?.@trackStageResults[stageName] != null
-                            ) {
-                                dsbc.thisDynamatrix?.countStagesIncrement(dsbc.thisDynamatrix?.@trackStageResults[stageName], stageName + sbName)
-                                dsbc.dsbcResultInterim = dsbc.thisDynamatrix?.@trackStageResults[stageName]
-                            } else {
-                                dsbc.thisDynamatrix?.countStagesIncrement('SUCCESS', stageName + sbName)
-                                dsbc.dsbcResultInterim = 'SUCCESS'
-                            }
-                        }
-                        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
-                        return payloadRes
-
-                        // NOTE: Lots of exception parsers follow, to see if we have a
-                        // retryable AGENT_DISCONNECTED situation, or something more severe.
-                        // Keep matched strings in sync with Utils.isRetryableException()
-                        // which is used by e.g. shellcheck() stages to evaluate whether
-                        // to bail out with catchError() quickly or not.
-                    } catch (FlowInterruptedException fex) {
-                        this.handleFlowInterruptedException(fex, dsbc, stageName, sbName)
-                    } catch (AbortException hexA) {
-                        this.handleAbortException(hexA, dsbc, stageName, sbName,
-                            badgeImageDSBCcaughtException)
-                    } catch (RequestAbortedException rae) {
-                        this.handleRequestAbortedException(rae, dsbc, stageName, sbName,
-                            badgeImageDSBCcaughtException)
-                    } catch (RemotingSystemException rse) {
-                        this.handleRemotingSystemException(rse, dsbc, stageName, sbName,
-                            badgeImageDSBCcaughtException)
-                    } catch (IOException | ProxyException | AgentOfflineException /* | java.nio.file.DirectoryNotEmptyException | jenkins.util.io.CompositeIOException */ jioe) {
-                        this.handleAgentIoException(jioe, dsbc, stageName, sbName,
-                            badgeImageDSBCcaughtException)
-                    } catch (InterruptedException jlie) {
-                        this.handleInterruptedException(jlie, dsbc, stageName, sbName,
-                            badgeImageDSBCcaughtException)
-                    } catch (GitException gex) {
-                        this.handleGitException(gex, dsbc, stageName, sbName,
-                            badgeImageDSBCcaughtException)
-                    } catch (Throwable t) {
-                        this.handleUnhandledBuildException(t, dsbc, stageName, sbName,
-                            rememberClones, badgeImageDSBCcaughtException)
-                    }
-                    finally {
-                        // Also update after ending a matrix cell, successfully or not
-                        if (dsbc.thisDynamatrix) {
-                            dsbc.thisDynamatrix.updateProgressBadge(false, rememberClones)
-                            if (dsbc.thisDynamatrix.reportPrefixCountStagesExpected != null) {
-                                script.infra.reportGithubStageStatus(stashName,
-                                        dsbc.thisDynamatrix.reportPrefixCountStagesExpected + ": " +
-                                        dsbc.thisDynamatrix.toStringStageCountBestEffort().replaceAll("countStages", ""),
-                                        "PENDING",
-                                        this.dynamatrixGithubNotificationContext)
-                            }
-                        }
-                    }
+                    this.runParstagePayloadWithAccounting(payloadTmp, dsbc, stageName, sbName,
+                        rememberClones, stashName, badgeImageDSBCcaughtException)
                 }
             }
 
@@ -2987,6 +2908,90 @@ class Dynamatrix implements Cloneable {
 
         return parallelStages
     } // generateBuildParallelStages()
+
+    private Object runParstagePayloadWithAccounting(Closure payloadTmp,
+            DynamatrixSingleBuildConfig dsbc, String stageName, String sbName,
+            Boolean rememberClones, String stashName, String badgeImageDSBCcaughtException) {
+        dsbc.startNewAttempt()
+        if (dsbc.dsbcResultInterim == null) {
+            dsbc.thisDynamatrix?.countStagesIncrement('STARTED', stageName + sbName)
+        } else {
+            String msgRestart = "[WARNING] Re-starting " +
+                "DSBC requested for stage '" + stageName + sbName +
+                "' which ended with '${dsbc.dsbcResultInterim}' " +
+                "on a previous attempt"
+            this.script.echo msgRestart
+            if (this.enableDebugSysprint) System.out.println("[${this.script?.env?.BUILD_TAG}] " + msgRestart)
+            this.createSummary(msgRestart, null, "${dsbc.objectID}-restarted-${dsbc.startCount}")
+            dsbc.thisDynamatrix?.countStagesIncrement('RESTARTED', stageName + sbName)
+            dsbc.dsbcResultInterim = null
+        }
+
+        // Create or update the yellow-box (badge) report when beginning a matrix cell
+        dsbc.thisDynamatrix?.updateProgressBadge(false, rememberClones)
+        try {
+            Object payloadRes = payloadTmp()
+            if (this.shouldDebugTrace())
+                this.script?.echo "countStagesIncrement(): some verdict after payload, no exception"
+            if (dsbc.dsbcResult != null) {
+                dsbc.thisDynamatrix?.countStagesIncrement(dsbc.dsbcResult, stageName + sbName)
+                dsbc.dsbcResultInterim = dsbc.dsbcResult.toString()
+            } else {
+                if (dsbc.thisDynamatrix?.@trackStageResults?.containsKey(stageName)
+                &&  dsbc.thisDynamatrix?.@trackStageResults[stageName] != null
+                ) {
+                    dsbc.thisDynamatrix?.countStagesIncrement(dsbc.thisDynamatrix?.@trackStageResults[stageName], stageName + sbName)
+                    dsbc.dsbcResultInterim = dsbc.thisDynamatrix?.@trackStageResults[stageName]
+                } else {
+                    dsbc.thisDynamatrix?.countStagesIncrement('SUCCESS', stageName + sbName)
+                    dsbc.dsbcResultInterim = 'SUCCESS'
+                }
+            }
+            dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
+            return payloadRes
+
+            // NOTE: Lots of exception parsers follow, to see if we have a
+            // retryable AGENT_DISCONNECTED situation, or something more severe.
+            // Keep matched strings in sync with Utils.isRetryableException()
+            // which is used by e.g. shellcheck() stages to evaluate whether
+            // to bail out with catchError() quickly or not.
+        } catch (FlowInterruptedException fex) {
+            this.handleFlowInterruptedException(fex, dsbc, stageName, sbName)
+        } catch (AbortException hexA) {
+            this.handleAbortException(hexA, dsbc, stageName, sbName,
+                badgeImageDSBCcaughtException)
+        } catch (RequestAbortedException rae) {
+            this.handleRequestAbortedException(rae, dsbc, stageName, sbName,
+                badgeImageDSBCcaughtException)
+        } catch (RemotingSystemException rse) {
+            this.handleRemotingSystemException(rse, dsbc, stageName, sbName,
+                badgeImageDSBCcaughtException)
+        } catch (IOException | ProxyException | AgentOfflineException /* | java.nio.file.DirectoryNotEmptyException | jenkins.util.io.CompositeIOException */ jioe) {
+            this.handleAgentIoException(jioe, dsbc, stageName, sbName,
+                badgeImageDSBCcaughtException)
+        } catch (InterruptedException jlie) {
+            this.handleInterruptedException(jlie, dsbc, stageName, sbName,
+                badgeImageDSBCcaughtException)
+        } catch (GitException gex) {
+            this.handleGitException(gex, dsbc, stageName, sbName,
+                badgeImageDSBCcaughtException)
+        } catch (Throwable t) {
+            this.handleUnhandledBuildException(t, dsbc, stageName, sbName,
+                rememberClones, badgeImageDSBCcaughtException)
+        } finally {
+            // Also update after ending a matrix cell, successfully or not
+            if (dsbc.thisDynamatrix) {
+                dsbc.thisDynamatrix.updateProgressBadge(false, rememberClones)
+                if (dsbc.thisDynamatrix.reportPrefixCountStagesExpected != null) {
+                    this.script.infra.reportGithubStageStatus(stashName,
+                        dsbc.thisDynamatrix.reportPrefixCountStagesExpected + ": " +
+                        dsbc.thisDynamatrix.toStringStageCountBestEffort().replaceAll("countStages", ""),
+                        "PENDING",
+                        this.dynamatrixGithubNotificationContext)
+                }
+            }
+        }
+    }
 
     private void runParstageWithRetry(Closure parstageCodeTmp,
             DynamatrixSingleBuildConfig dsbc, String stageName, String sbName,
