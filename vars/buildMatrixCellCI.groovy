@@ -775,14 +775,14 @@ rm -f .ci-tarball-log-list.tmp .ci.*.log || true
             failureLogs.each { String phaseLog ->
                 // Inspired by https://stackoverflow.com/a/1080394/4715872
                 InputStream fileStream = new FileInputStream(phaseLog)
-                if (phaseLog ==~ /\.gz$/)
+                if (phaseLog.endsWith('.gz'))
                     fileStream = new GZIPInputStream(fileStream)
                 Reader decoder = new InputStreamReader(fileStream, 'UTF-8')
                 BufferedReader buffered = new BufferedReader(decoder)
                 //BufferedReader buffered = new BufferedReader(fileStream)
 
                 String contentLine;
-                while ((contentLine = in.readLine()) != null) {
+                while ((contentLine = buffered.readLine()) != null) {
                     switch (contentLine) {
                         case [
                             ~/.*(missing workspace|object directory .* does not exist|check .git\/objects\/info\/alternates).*/,
