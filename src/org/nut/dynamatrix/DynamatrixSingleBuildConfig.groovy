@@ -739,8 +739,9 @@ class DynamatrixSingleBuildConfig implements Cloneable {
      * In this example, we have two regexes to check against all the
      * labels, envvars and opts defined for this single build setup.<br/>
      *
-     * NOTE: Tight loop below, use primitive boolean type (not class)
-     * to be faster.
+     * NOTE: The indexed array loops below avoid collection iterators, which
+     * are not CPS-safe in Pipeline-transformed methods. Keep the loop tight
+     * and use primitive boolean types where applicable.
      */
     public boolean matchesConstraintsCombo (Set combo) {
         boolean debugErrors = this.shouldDebugErrors()
@@ -753,57 +754,71 @@ class DynamatrixSingleBuildConfig implements Cloneable {
         }
 
         // How many constraint hits did we score?
-        def hits = 0
-        def crit = 0
-        combo.each() {def regexConstraint ->
+        // NOTE: This is a compute-intensive part of the routine,
+        //  so we came to minimizing Groovy/CPS iteration constructs
+        //  (collection each/any/find/...) in favor of index-based
+        //  array walks. Note that while the more idiomatic
+        //  `for (obj: coll)` is not CPS-safe, but the legacy
+        //  iteration `for (int i ; ... ; ...)` is deemed safe.
+        int hits = 0
+        int crit = 0
+        Object[] constraints = combo.toArray()
+        Object[] buildLabels = (buildLabelSet == null ? null : buildLabelSet.toArray())
+        Object[] virtualLabels = (virtualLabelSet == null ? null : virtualLabelSet.toArray())
+        Object[] envvarValues = (envvarSet == null ? null : envvarSet.toArray())
+        Object[] clioptValues = (clioptSet == null ? null : clioptSet.toArray())
+        for (int constraintIndex = 0; constraintIndex < constraints.length; constraintIndex++) {
+            def regexConstraint = constraints[constraintIndex]
             // Currently we only support regex matches here
             if (!Utils.isRegex(regexConstraint)) {
                 if (debugErrors) this.script.println ("[ERROR] matchesConstraintsCombo(): invalid input item type, skipped: ${Utils.castString(regexConstraint)}")
-                return // skip
+                continue
             }
             crit++
 
             boolean hadHit = false
 
-            buildLabelSet.find {def label ->
-                if (label =~ regexConstraint) {
-                    if (debugTrace) this.script.println ("[DEBUG] matchesConstraintsCombo(): buildLabelSet for ${Utils.castString(this)} matched ${Utils.castString(label)} - hit with ${regexConstraint}")
-                    hadHit = true
-                    return true // break
+            if (buildLabels != null) {
+                for (int labelIndex = 0; labelIndex < buildLabels.length; labelIndex++) {
+                    def label = buildLabels[labelIndex]
+                    if (label =~ regexConstraint) {
+                        if (debugTrace) this.script.println ("[DEBUG] matchesConstraintsCombo(): buildLabelSet for ${Utils.castString(this)} matched ${Utils.castString(label)} - hit with ${regexConstraint}")
+                        hadHit = true
+                        break
+                    }
                 }
-                return false // keep looping
             }
 
-            if (!hadHit) {
-                virtualLabelSet.find {def label ->
+            if (!hadHit && virtualLabels != null) {
+                for (int labelIndex = 0; labelIndex < virtualLabels.length; labelIndex++) {
+                    def label = virtualLabels[labelIndex]
                     if (label =~ regexConstraint) {
                         if (debugTrace) this.script.println ("[DEBUG] matchesConstraintsCombo(): virtualLabelSet for ${Utils.castString(this)} matched ${Utils.castString(label)} - hit with ${regexConstraint}")
                         hadHit = true
-                        return true // break
+                        break
                     }
-                    return false // keep looping
                 }
             }
 
-            if (!hadHit) {
-                 envvarSet.find {def envvarval ->
+            if (!hadHit && envvarValues != null) {
+                for (int envvarIndex = 0; envvarIndex < envvarValues.length; envvarIndex++) {
+                    def envvarval = envvarValues[envvarIndex]
                     if (envvarval =~ regexConstraint) {
                         if (debugTrace) this.script.println ("[DEBUG] matchesConstraintsCombo(): envvarSet for ${Utils.castString(this)} matched ${Utils.castString(envvarval)} - hit with ${regexConstraint}")
                         hadHit = true
-                        return true // break
+                        break
                     }
-                    return false // keep looping
                 }
             }
 
-            if (!hadHit) {
-                clioptSet.find {def cliopt ->
+            if (!hadHit && clioptValues != null) {
+                for (int clioptIndex = 0; clioptIndex < clioptValues.length; clioptIndex++) {
+                    def cliopt = clioptValues[clioptIndex]
                     if (cliopt =~ regexConstraint) {
                         if (debugTrace) this.script.println ("[DEBUG] matchesConstraintsCombo(): clioptSet for ${Utils.castString(this)} matched ${Utils.castString(cliopt)} - hit with ${regexConstraint}")
                         hadHit = true
-                        return true // break
+                        break
                     }
-                    return false // keep looping
                 }
             }
 
@@ -846,22 +861,24 @@ class DynamatrixSingleBuildConfig implements Cloneable {
             return false
         }
 
-        boolean res = combos.any {def combo ->
+        // NOTE: This is a compute-intensive part of the routine,
+        //  optimized by array walks instead of groovy iterators;
+        //  see detailed comments in `matchesConstraintsCombo(Set)`
+        Object[] comboAlternatives = combos.toArray()
+        for (int comboIndex = 0; comboIndex < comboAlternatives.length; comboIndex++) {
+            def combo = comboAlternatives[comboIndex]
             // No combo - no hit, extracted from matchesConstraintsCombo() to log more error details2
             if (Utils.isListNotEmpty(combo)) {
                 if (this.matchesConstraintsCombo(combo)) {
                     if (debugTrace)
                         this.script.println ("[DEBUG] matchesConstraints(): ${Utils.castString(this)} " +
                             "matched ${Utils.castString(combo)}")
-                    return true // break with a hit
+                    return true
                 }
             } else {
                 if (debugErrors) this.script.println ("[ERROR] matchesConstraints(): got invalid input item: ${Utils.castString(combo)} while looking at a Set of combos: ${Utils.castString(combos)}")
-                return false // continue looping
             }
-            return false // continue looping
         }
-        if (res) return true
 
         // None of the combos matched this object
         if (debugTrace)
