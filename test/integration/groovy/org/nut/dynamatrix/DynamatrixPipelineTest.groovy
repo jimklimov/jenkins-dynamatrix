@@ -130,6 +130,7 @@ class DynamatrixPipelineTest {
 
             NodeCaps nc = TestFarmNodeData.getNodeCaps(nodeNames)
             Dynamatrix dynamatrix = new Dynamatrix(this, nc, "autotools-slowbuild-test")
+            dynamatrix.enableDebugDiscoveryProgressHighlights = true
 
             Map cfgMap = [
                 "defaultDynamatrixConfig": "C+CXX",
@@ -156,11 +157,26 @@ class DynamatrixPipelineTest {
                 "runAllowedFailure": true
             ]
 
+            long prepareStartedAt = System.nanoTime()
             dynamatrix.prepareDynamatrix(cfgMap)
+            echo "[DISCOVERY-PROGRESS] prepareDynamatrix took " + ((System.nanoTime() - prepareStartedAt) / 1000000L) + " ms"
+            long configSetStartedAt = System.nanoTime()
             Set<DynamatrixSingleBuildConfig> dsbcs = dynamatrix.generateBuildConfigSet()
+            echo "[DISCOVERY-PROGRESS] generateBuildConfigSet caller elapsed " + ((System.nanoTime() - configSetStartedAt) / 1000000L) + " ms"
 
             if (dsbcs == null || dsbcs.isEmpty()) {
                 throw new RuntimeException("generateBuildConfigSet returned null or empty")
+            }
+
+            Dynamatrix legacyLookupDynamatrix = new Dynamatrix(this, TestFarmNodeData.getNodeCaps(nodeNames), "autotools-slowbuild-legacy-label-lookup-test")
+            legacyLookupDynamatrix.useDirectNodeLabelLookup = false
+            legacyLookupDynamatrix.enableDebugDiscoveryProgressHighlights = true
+            legacyLookupDynamatrix.prepareDynamatrix(cfgMap)
+            Set<DynamatrixSingleBuildConfig> legacyLookupDsbcs = legacyLookupDynamatrix.generateBuildConfigSet()
+            List<String> directLookupResults = dsbcs.collect { it.toString() }.sort()
+            List<String> legacyLookupResults = legacyLookupDsbcs.collect { it.toString() }.sort()
+            if (directLookupResults != legacyLookupResults) {
+                throw new RuntimeException("Direct and nodesByLabel lookup produced different configurations")
             }
 
             dsbcs.each { DynamatrixSingleBuildConfig dsbc ->
@@ -206,6 +222,14 @@ class DynamatrixPipelineTest {
         workflowJob.definition = flow
         final WorkflowRun run = rule.buildAndAssertSuccess(workflowJob)
 
+        List<String> discoveryProgressLines = run.getLog().split('\n').findAll { it.contains("[DISCOVERY-PROGRESS]") }
+        discoveryProgressLines.each { println it }
+        rule.assertLogContains("[DISCOVERY-PROGRESS] setup and axis expansion", run)
+        rule.assertLogContains("[DISCOVERY-PROGRESS] quick exclusion prefilter", run)
+        rule.assertLogContains("[DISCOVERY-PROGRESS] candidate construction and version resolution", run)
+        rule.assertLogContains("[DISCOVERY-PROGRESS] full-config constraint matching", run)
+        rule.assertLogContains("[DISCOVERY-PROGRESS] node-label constraint filtering", run)
+        rule.assertLogContains("[DISCOVERY-PROGRESS] generateBuildConfigSet complete", run)
         rule.assertLogContains("SUCCESS: autotools slow build test passed", run)
         rule.assertLogContains("Discovered", run)
         rule.assertLogNotContains("expected to call", run)

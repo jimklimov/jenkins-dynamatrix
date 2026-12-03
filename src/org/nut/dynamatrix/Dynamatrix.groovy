@@ -2,6 +2,7 @@ package org.nut.dynamatrix;
 
 import com.cloudbees.groovy.cps.NonCPS;
 import hudson.AbortException;
+import hudson.model.Label;
 import hudson.model.Result;
 import hudson.plugins.git.GitException;
 import hudson.remoting.RequestAbortedException;
@@ -80,6 +81,8 @@ class Dynamatrix implements Cloneable {
     /** Have some defaults, if only to have all expected fields defined */
     public boolean enableDebugMilestonesDetails = dynamatrixGlobalState.enableDebugMilestonesDetails
     /** Have some defaults, if only to have all expected fields defined */
+    public boolean enableDebugDiscoveryProgressHighlights = dynamatrixGlobalState.enableDebugDiscoveryProgressHighlights
+    /** Have some defaults, if only to have all expected fields defined */
     public boolean enableDebugSysprint = dynamatrixGlobalState.enableDebugSysprint
 
     private boolean reportedTooManyRestarts = false
@@ -92,6 +95,9 @@ class Dynamatrix implements Cloneable {
      * can use these quickly.
      */
     private NodeCaps nodeCaps
+
+    /** Use Jenkins core label evaluation instead of the nodesByLabel Pipeline step. */
+    public boolean useDirectNodeLabelLookup = dynamatrixGlobalState.useDirectNodeLabelLookup
 
     /**
      * The following Sets contain different levels of processing of data about
@@ -894,7 +900,10 @@ class Dynamatrix implements Cloneable {
         this.enableDebugErrors = dynamatrixGlobalState.enableDebugErrors
         this.enableDebugMilestones = dynamatrixGlobalState.enableDebugMilestones
         this.enableDebugMilestonesDetails = dynamatrixGlobalState.enableDebugMilestonesDetails
+        this.enableDebugDiscoveryProgressHighlights = dynamatrixGlobalState.enableDebugDiscoveryProgressHighlights
         this.enableDebugSysprint = dynamatrixGlobalState.enableDebugSysprint
+
+        this.useDirectNodeLabelLookup = dynamatrixGlobalState.useDirectNodeLabelLookup
 
         if (this.shouldDebugTrace()) {
             StringWriter stackTrace = new StringWriter()
@@ -1363,6 +1372,26 @@ class Dynamatrix implements Cloneable {
         return ( (this.enableDebugMilestonesDetails || this.enableDebugTrace) && this.script != null)
     }
 
+    @NonCPS
+    public boolean shouldDebugDiscoveryProgressHighlights() {
+        return (this.enableDebugDiscoveryProgressHighlights && this.script != null)
+    }
+
+    private boolean hasMatchingNodeForLabelExpression(String labelExpression) {
+        if (this.useDirectNodeLabelLookup) {
+            return hasMatchingNodeForLabelExpressionDirectly(labelExpression)
+        }
+
+        List nodes = this.script.nodesByLabel(label: labelExpression, offline: true)
+        return nodes != null && !nodes.isEmpty()
+    }
+
+    @NonCPS
+    private static boolean hasMatchingNodeForLabelExpressionDirectly(String labelExpression) {
+        Label label = Label.get(labelExpression)
+        return label != null && !label.getNodes().isEmpty()
+    }
+
     /**
      * Extreme debugging, from groovy to system printouts (e.g. to
      * Jenkins server logs); this.script is not required in this case.
@@ -1760,6 +1789,8 @@ class Dynamatrix implements Cloneable {
         boolean debugTraceResolver = this.shouldDebugTraceResolver()
         boolean debugMilestones = this.shouldDebugMilestones()
         boolean debugMilestonesDetails = this.shouldDebugMilestonesDetails()
+        boolean discoveryProgress = this.shouldDebugDiscoveryProgressHighlights()
+        long discoveryStartedAt = discoveryProgress ? System.nanoTime() : 0L
 
         // Use a separate copy of the configuration for this build
         // since different scenarios may be customized - although
@@ -1854,6 +1885,14 @@ class Dynamatrix implements Cloneable {
             dynacfgBuild.dynamatrixAxesCommonOpts += Utils.cartesianSquared(dynacfgBuild.dynamatrixAxesCommonOptsCartesian)
         }
 
+        if (discoveryProgress) {
+            this.script.println "[DISCOVERY-PROGRESS] setup and axis expansion took " +
+                ((System.nanoTime() - discoveryStartedAt) / 1000000L) + " ms; dimensions: " +
+                "build labels=${buildLabelsAgentsBuild.size()}, virtual axes=${virtualAxes.size()}, " +
+                "common env=${dynacfgBuild.dynamatrixAxesCommonEnv.size()}, " +
+                "common opts=${dynacfgBuild.dynamatrixAxesCommonOpts.size()}"
+        }
+
         // Uncomment this to enforce debugging from this point on:
         //this.enableDebugTrace = true
         //dynamatrixGlobalState.enableDebugTrace = true
@@ -1906,6 +1945,8 @@ class Dynamatrix implements Cloneable {
 
         // Quick safe pre-filter, in case that user-provided constraints
         // only impact one type of axis:
+        long quickPrefilterStartedAt = discoveryProgress ? System.nanoTime() : 0L
+        int quickPrefilterRemoved = 0
         if (dynacfgBuild.excludeCombos.size() > 0) {
             if (debugMilestonesDetails) this.script.println "[DEBUG] generateBuildConfigSet(): quick cleanup: excludeCombos: ${dynacfgBuild.excludeCombos}"
 
@@ -1995,6 +2036,17 @@ class Dynamatrix implements Cloneable {
 
             }
 
+            quickPrefilterRemoved = removed
+
+        }
+
+        if (discoveryProgress) {
+            this.script.println "[DISCOVERY-PROGRESS] quick exclusion prefilter took " +
+                ((System.nanoTime() - quickPrefilterStartedAt) / 1000000L) + " ms; removed " +
+                "${quickPrefilterRemoved} direct axis values; remaining dimensions: " +
+                "build labels=${buildLabelsAgentsBuild.size()}, virtual axes=${virtualAxes.size()}, " +
+                "common env=${dynacfgBuild.dynamatrixAxesCommonEnv.size()}, " +
+                "common opts=${dynacfgBuild.dynamatrixAxesCommonOpts.size()}"
         }
 
         // Uncomment here to trace just the exclusions
@@ -2007,8 +2059,13 @@ class Dynamatrix implements Cloneable {
         // Finally, combine all we have (and remove what we do not want to have)
         Integer removedTotal = 0
         Integer allowedToFailTotal = 0
+        long candidateConstructionElapsedNanos = 0L
+        long constraintFilteringElapsedNanos = 0L
+        int candidateCountBeforeFiltering = 0
+        int candidateCountAfterFiltering = 0
         Set<DynamatrixSingleBuildConfig> dsbcSet = []
         buildLabelsAgentsBuild.keySet().each() {String ble ->
+            long candidateConstructionStartedAt = discoveryProgress ? System.nanoTime() : 0L
             // We can generate numerous build configs below that
             // would all require this (or identical) agent by its
             // build label expression, so prepare the shared part:
@@ -2237,6 +2294,11 @@ class Dynamatrix implements Cloneable {
             }
             dsbcBleSet = dsbcBleSetWithStd
 
+            if (discoveryProgress) {
+                candidateConstructionElapsedNanos += System.nanoTime() - candidateConstructionStartedAt
+                candidateCountBeforeFiltering += dsbcBleSet.size()
+            }
+
             if (debugMilestonesDetails) {
                 this.script.println "[DEBUG] generateBuildConfigSet(): BEFORE EXCLUSIONS: collected ${dsbcBleSet.size()} combos for individual builds with agent build label expression '${ble}'"
                 dsbcBleSet.each() {DynamatrixSingleBuildConfig dsbcBleTmp ->
@@ -2250,6 +2312,7 @@ class Dynamatrix implements Cloneable {
             // exclusion combinations might only make sense in some corner
             // cases (e.g. don't want this "compiler + Crevision" on that OS,
             // but want it on another)
+            long constraintFilteringStartedAt = discoveryProgress ? System.nanoTime() : 0L
             if (dynacfgBuild.excludeCombos.size() > 0) {
                 def tmp = dsbcBleSet.clone()
                 tmp.each() {DynamatrixSingleBuildConfig dsbcBleTmp ->
@@ -2281,6 +2344,11 @@ class Dynamatrix implements Cloneable {
                 }
             }
 
+            if (discoveryProgress) {
+                constraintFilteringElapsedNanos += System.nanoTime() - constraintFilteringStartedAt
+                candidateCountAfterFiltering += dsbcBleSet.size()
+            }
+
             dsbcSet += dsbcBleSet
             removedTotal += removedBle
             allowedToFailTotal += allowedToFailBle
@@ -2298,6 +2366,16 @@ class Dynamatrix implements Cloneable {
 
         }
 
+        if (discoveryProgress) {
+            this.script.println "[DISCOVERY-PROGRESS] candidate construction and version resolution took " +
+                "${candidateConstructionElapsedNanos / 1000000L} ms across ${buildLabelsAgentsBuild.size()} " +
+                "build-label expressions; ${candidateCountBeforeFiltering} candidates before filtering"
+            this.script.println "[DISCOVERY-PROGRESS] full-config constraint matching took " +
+                "${constraintFilteringElapsedNanos / 1000000L} ms; ${candidateCountAfterFiltering} candidates " +
+                "remain after exclusions/allowed-failure handling (${removedTotal} removed, " +
+                "${allowedToFailTotal} allowed-failure matches)"
+        }
+
         // Do some post-processing related to requiredNodelabels and
         // excludedNodelabels: if dynacfg.getConstraintsNodelabels()
         // returns a not-empty string, we should loop over all above
@@ -2306,27 +2384,37 @@ class Dynamatrix implements Cloneable {
         // still matching, append the constraint to that combo; but
         // if there are zero matches with the constraint considered,
         // remove the combo from proposals.
+        long nodeLabelFilteringStartedAt = discoveryProgress ? System.nanoTime() : 0L
+        long nodeLabelLookupElapsedNanos = 0L
+        int nodeLabelLookupCount = 0
+        int nodeLabelCacheHitCount = 0
+        int nodeLabelRemoved = 0
         def constraintsNodelabels = dynacfgBuild.getConstraintsNodelabels()
         if (Utils.isStringNotEmpty(constraintsNodelabels)) {
             if (debugMilestonesDetails) this.script.println "[DEBUG] generateBuildConfigSet(): post-processing selected combos with additional Node Labels constraints: (per-DSBC-label) ${constraintsNodelabels}"
-            def removedCNL = 0
 
             // Avoid deleting from the Set instance that we are iterating
             Set<DynamatrixSingleBuildConfig> tmp = []
             // Avoid spamming the log about same label constraints
             // (several single-build configs can share those strings)
-            Map<String, List> nodeListCache = [:]
+            Map<String, Boolean> nodeLabelMatchCache = [:]
             dsbcSet.each() {DynamatrixSingleBuildConfig dsbc ->
                 String blec = (dsbc.buildLabelExpression + constraintsNodelabels).trim().replaceFirst(/^null/, '').replaceFirst(/^ *\&\& */, '').trim()
-                List nodeList
-                if (nodeListCache.containsKey(blec)) {
-                    nodeList = nodeListCache[blec]
+                boolean hasMatchingNode
+                if (nodeLabelMatchCache.containsKey(blec)) {
+                    hasMatchingNode = nodeLabelMatchCache[blec]
+                    if (discoveryProgress) nodeLabelCacheHitCount++
                 } else {
-                    nodeList = this.script.nodesByLabel (label: blec, offline: true)
-                    nodeListCache[blec] = nodeList
+                    long nodeLabelLookupStartedAt = discoveryProgress ? System.nanoTime() : 0L
+                    hasMatchingNode = this.hasMatchingNodeForLabelExpression(blec)
+                    nodeLabelMatchCache[blec] = hasMatchingNode
+                    if (discoveryProgress) {
+                        nodeLabelLookupCount++
+                        nodeLabelLookupElapsedNanos += System.nanoTime() - nodeLabelLookupStartedAt
+                    }
                 }
 
-                if (nodeList.size() > 0) {
+                if (hasMatchingNode) {
                     // This combo can work with the constraints
                     // Wrap the existing buildLabelExpression in parentheses to preserve
                     // the grouping of axis-derived labels before appending constraints
@@ -2335,13 +2423,25 @@ class Dynamatrix implements Cloneable {
                 } else {
                     // Drop this combo as we can not run it anyway
                     dsbc.isExcluded = true
-                    removedCNL++
+                    nodeLabelRemoved++
                     if (debugMilestonesDetails) this.script.println "[DEBUG] generateBuildConfigSet(): excluded combo: ${dsbc}\nwith Node Labels constraints: (${dsbc.buildLabelExpression}) ${constraintsNodelabels}"
                 }
             }
             dsbcSet = tmp
 
-            if (debugMilestonesDetails) this.script.println "[DEBUG] generateBuildConfigSet(): excluded ${removedCNL} build combos due to additional Node Labels constraints"
+            if (debugMilestonesDetails) this.script.println "[DEBUG] generateBuildConfigSet(): excluded ${nodeLabelRemoved} build combos due to additional Node Labels constraints"
+        }
+
+        if (discoveryProgress) {
+            if (Utils.isStringNotEmpty(constraintsNodelabels)) {
+                this.script.println "[DISCOVERY-PROGRESS] node-label constraint filtering took " +
+                    "${(System.nanoTime() - nodeLabelFilteringStartedAt) / 1000000L} ms; " +
+                    "${nodeLabelLookupCount} unique ${this.useDirectNodeLabelLookup ? 'direct label API' : 'nodesByLabel'} lookups took " +
+                    "${nodeLabelLookupElapsedNanos / 1000000L} ms; reused cached results " +
+                    "${nodeLabelCacheHitCount} times; removed ${nodeLabelRemoved} configs"
+            } else {
+                this.script.println "[DISCOVERY-PROGRESS] node-label constraint filtering skipped (no constraints)"
+            }
         }
 
         if (Utils.isMapNotEmpty(dynacfgBuild.dsbcStageTimeoutSettings)) {
@@ -2367,6 +2467,11 @@ class Dynamatrix implements Cloneable {
                     (dynacfgBuild.runAllowedFailure ? "" : "not ") + "run"
             }
             this.script.println msg
+        }
+
+        if (discoveryProgress) {
+            this.script.println "[DISCOVERY-PROGRESS] generateBuildConfigSet complete in " +
+                "${(System.nanoTime() - discoveryStartedAt) / 1000000L} ms; returned ${dsbcSet.size()} configs"
         }
 
         if (debugMilestonesDetails) {
@@ -2859,507 +2964,9 @@ class Dynamatrix implements Cloneable {
             // Support accounting of slowBuild scenario outcomes
             if (true) { // scoping
                 Closure payloadTmp = payload
-
                 payload = {
-                    def printStackTraceStderrOptional = { Throwable t ->
-                        if (enableDebugSysprint) {
-                            StringWriter errors = new StringWriter()
-                            t.printStackTrace(new PrintWriter(errors))
-                            System.err.println("[${script?.env?.BUILD_TAG}] " +
-                                "[DEBUG]: DSBC requested " +
-                                "for stage '${stageName}'" + sbName +
-                                " threw an exception and got interim " +
-                                "verdict '${dsbc.dsbcResultInterim}': " +
-                                errors.toString()
-                                )
-                        }
-                    }
-
-                    dsbc.startNewAttempt()
-                    if (dsbc.dsbcResultInterim == null) {
-                        dsbc.thisDynamatrix?.countStagesIncrement('STARTED', stageName + sbName)
-                    } else {
-                        String msgRestart = "[WARNING] Re-starting " +
-                            "DSBC requested for stage '" + stageName + sbName +
-                            "' which ended with '${dsbc.dsbcResultInterim}' " +
-                            "on a previous attempt"
-                        script.echo msgRestart
-                        if (enableDebugSysprint) System.out.println("[${script?.env?.BUILD_TAG}] " + msgRestart)
-                        this.createSummary(msgRestart, null, "${dsbc.objectID}-restarted-${dsbc.startCount}")
-                        dsbc.thisDynamatrix?.countStagesIncrement('RESTARTED', stageName + sbName)
-                        dsbc.dsbcResultInterim = null
-                    }
-
-                    // Create or update the yellow-box (badge) report when beginning a matrix cell
-                    dsbc.thisDynamatrix?.updateProgressBadge(false, rememberClones)
-                    try {
-                        def payloadRes = payloadTmp()
-                        if (this.shouldDebugTrace())
-                            this.script?.echo "countStagesIncrement(): some verdict after payload, no exception"
-                        if (dsbc.dsbcResult != null) {
-                            dsbc.thisDynamatrix?.countStagesIncrement(dsbc.dsbcResult, stageName + sbName)
-                            dsbc.dsbcResultInterim = dsbc.dsbcResult.toString()
-                        } else {
-                            if (dsbc.thisDynamatrix?.@trackStageResults?.containsKey(stageName)
-                            &&  dsbc.thisDynamatrix?.@trackStageResults[stageName] != null
-                            ) {
-                                dsbc.thisDynamatrix?.countStagesIncrement(dsbc.thisDynamatrix?.@trackStageResults[stageName], stageName + sbName)
-                                dsbc.dsbcResultInterim = dsbc.thisDynamatrix?.@trackStageResults[stageName]
-                            } else {
-                                dsbc.thisDynamatrix?.countStagesIncrement('SUCCESS', stageName + sbName)
-                                dsbc.dsbcResultInterim = 'SUCCESS'
-                            }
-                        }
-                        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
-                        return payloadRes
-
-                        // NOTE: Lots of exception parsers follow, to see if we have a
-                        // retryable AGENT_DISCONNECTED situation, or something more severe.
-                        // Keep matched strings in sync with Utils.isRetryableException()
-                        // which is used by e.g. shellcheck() stages to evaluate whether
-                        // to bail out with catchError() quickly or not.
-                    } catch (FlowInterruptedException fex) {
-                        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
-                        if (Utils.isStringNotEmpty(dsbc.dsbcResultInterim)
-                        &&  (Utils.isMapNotEmpty(dsbc.stageTimeoutSettings)
-                             || dsbc.dsbcResultInterim == 'ABORTED_SAFE')
-                        ) {
-                            // Can be our stageTimeoutSettings handler, not an abortion
-                            if (dsbc.dsbcResultInterim != 'ABORTED_SAFE') {
-                                if (this.shouldDebugTrace())
-                                    this.script?.echo "countStagesIncrement(): some verdict after payload, with exception: fex#1"
-                                dsbc.thisDynamatrix?.countStagesIncrement(dsbc.dsbcResultInterim, stageName + sbName)
-                            }
-                        } else {
-                            if (fex == null) {
-                                dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName)
-                                dsbc.dsbcResultInterim = 'UNKNOWN'
-                            } else {
-                                String fexres = fex.getResult()
-                                if (fexres == null) {
-                                    fexres = 'SUCCESS'
-                                } else {
-                                    StringWriter errors = new StringWriter()
-                                    fex.printStackTrace(new PrintWriter(errors))
-                                    if (errors.toString().contains("RemovedNodeListener")
-                                     || fex.getMessage() ==~ /.*(Timeout waiting for agent to come back).*/
-                                    ) {
-                                        // at org.jenkinsci.plugins.workflow.support.steps.ExecutorStepExecution$RemovedNodeListener.lambda$onDeleted$3(ExecutorStepExecution.java:288)
-                                        fexres = 'AGENT_DISCONNECTED'
-                                    }
-                                }
-
-                                if (this.shouldDebugTrace())
-                                    this.script?.echo "countStagesIncrement(): some verdict after payload, with exception: fex#2"
-                                dsbc.thisDynamatrix?.countStagesIncrement(fexres, stageName + sbName)
-                                dsbc.dsbcResultInterim = fexres
-                            }
-                        }
-                        printStackTraceStderrOptional(fex)
-                        throw fex
-                    } catch (AbortException hexA) {
-                        // This is thrown by steps like "error" and "unstable" (both)
-                        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
-                        if (this.shouldDebugTrace())
-                            this.script?.echo "countStagesIncrement(): some verdict after payload, with exception: hexA"
-                        if (dsbc.dsbcResult != null) {
-                            dsbc.thisDynamatrix?.countStagesIncrement(dsbc.dsbcResult, stageName + sbName)
-                            dsbc.dsbcResultInterim = dsbc.dsbcResult.toString()
-                        } else {
-                            if (hexA == null) {
-                                dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName)
-                                dsbc.dsbcResultInterim = 'UNKNOWN'
-                            } else {
-                                // Involve localization?..
-                                // See also "failureLogs" preparation in buildMatrixCellCI
-                                switch (hexA.toString().replaceAll('\n', ';')) {
-                                    case ~/.*ciWrapSh: agent connection problem.*/ :
-                                        // Thrown by/via our vars/sh.groovy step:
-                                        // networking faults - something to retry
-                                        // (hopefully with another agent, or after
-                                        // this one's SSH etc. self-heals):
-                                        dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
-                                        dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
-                                        break
-
-                                    case [~/.*buildMatrixCell: workspace problem.*/, ~/.*buildMatrixCell: memory problem.*/] :
-                                        dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
-                                        dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
-                                        break
-
-                                    case ~/.*buildMatrixCell: scripting problem.*/ :
-                                        dsbc.thisDynamatrix?.countStagesIncrement('FAILURE', stageName + sbName)
-                                        dsbc.dsbcResultInterim = 'FAILURE'
-                                        break
-
-                                    // legacy fallback
-                                    case ~/.*(missing workspace|object directory .* does not exist|check .git\/objects\/info\/alternates|(spawn|fork|exec).*Resource temporarily unavailable).*/ :
-                                        // For now treat these SCM or workspace
-                                        // instantiation issues similar to
-                                        // networking faults - something to retry:
-                                        dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
-                                        dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
-                                        break
-
-                                    // legacy fallback
-                                    case ~/.*Error (fetching|cloning) remote repo.*/ :
-                                        // For now treat these SCM issues similar to
-                                        // networking faults - something to retry:
-                                        dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
-                                        dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
-                                        break
-
-                                    // legacy fallback
-                                    case ~/.*bin\/\\S+: cannot open : No such file or directory.*/ :
-                                        // in practice FreeBSD agent tends to do this
-                                        // (with various programs, often `/bin/sh`)
-                                        // when makefile variables for source/target
-                                        // files resolve into empty strings, so not
-                                        // 'AGENT_DISCONNECTED' but a 'FAILURE' here:
-                                        dsbc.thisDynamatrix?.countStagesIncrement('FAILURE', stageName + sbName)
-                                        dsbc.dsbcResultInterim = 'FAILURE'
-                                        break
-
-                                    case ~/.*script returned exit code [^0].*/ :
-                                        dsbc.thisDynamatrix?.countStagesIncrement('FAILURE', stageName + sbName)
-                                        dsbc.dsbcResultInterim = 'FAILURE'
-                                        break
-
-                                    default:
-                                        String hexAres = "hudson.AbortException: " +
-                                            "Message: " + hexA.getMessage() +
-                                            "; Cause: " + hexA.getCause() +
-                                            "; toString: " + hexA.toString()
-                                        dsbc.thisDynamatrix?.countStagesIncrement('FAILURE', stageName + sbName) // could be unstable, learn how to differentiate?
-                                        dsbc.dsbcResultInterim = 'hudson.AbortException'
-
-                                        def msgEx =
-                                            "A DSBC stage running on node " +
-                                            "'${script.env?.NODE_NAME}' requested " +
-                                            "for stage '${stageName}'" + sbName +
-                                            " completed with an exception:\n" +
-                                            hexAres
-
-                                        if (dsbc.enableDebugTraceFailures) {
-                                            dsbc.thisDynamatrix?.countStagesIncrement('DEBUG-EXC-FAILURE: ' + hexAres, stageName + sbName) // for debug
-                                            StringWriter errors = new StringWriter()
-                                            hexA.printStackTrace(new PrintWriter(errors))
-                                            script.echo "[DEBUG] " + msgEx +
-                                                "\nDetailed trace: " + errors.toString()
-                                        } else {
-                                            script.echo "[ERROR] " + msgEx
-                                        }
-
-                                        this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
-                                        break
-                                }
-                            }
-                        }
-                        printStackTraceStderrOptional(hexA)
-                        throw hexA
-                    } catch (RequestAbortedException rae) {
-                        // https://javadoc.jenkins.io/component/remoting/hudson/remoting/RequestAbortedException.html
-                        // > Signals that the communication is aborted and thus
-                        // > the pending Request will never recover its Response.
-                        // hudson.remoting.RequestAbortedException: java.io.IOException:
-                        // Unexpected termination of the channel
-                        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
-                        if (rae == null) {
-                            dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName)
-                            dsbc.dsbcResultInterim = 'UNKNOWN'
-                        } else {
-                            // Involve localization?..
-                            // Note we seek some of these strings in IOException as well, just to cover more bases.
-                            if (rae.toString() ==~ /.*(Unexpected termination of the channel|java.nio.channels.ClosedChannelException|hudson.remoting.ProxyException|hudson.remoting.RequestAbortedException|hudson.remoting.Channel.close|hudson.slaves.SlaveComputer.closeChannel|hudson.remoting.Channel.terminate|hudson.remoting.Request.abort).*/
-                            ) {
-                                dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
-                                dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
-                            } else {
-                                String raeRes = "hudson.remoting.RequestAbortedException: " +
-                                    "Message: " + rae.getMessage() +
-                                    "; Cause: " + rae.getCause() +
-                                    "; toString: " + rae.toString()
-                                dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName) // FAILURE technically, but one we could not classify exactly
-                                dsbc.dsbcResultInterim = 'hudson.remoting.RequestAbortedException'
-
-                                def msgEx =
-                                    "A DSBC stage running on node " +
-                                    "'${script.env?.NODE_NAME}' requested " +
-                                    "for stage '${stageName}'" + sbName +
-                                    " completed with an exception:\n" +
-                                    raeRes
-
-                                if (dsbc.enableDebugTraceFailures) {
-                                    dsbc.thisDynamatrix?.countStagesIncrement('DEBUG-EXC-UNKNOWN: ' + raeRes, stageName + sbName) // for debug
-                                    StringWriter errors = new StringWriter()
-                                    rae.printStackTrace(new PrintWriter(errors))
-                                    script.echo "[DEBUG] " + msgEx +
-                                        "\nDetailed trace: " + errors.toString()
-                                } else {
-                                    script.echo "[ERROR] " + msgEx
-                                }
-
-                                this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
-                            }
-                        }
-                        printStackTraceStderrOptional(rae)
-                        throw rae
-                    } catch (RemotingSystemException rse) {
-                        // Tends to happen with networking lags or agent crash, e.g.:
-                        //   hudson.remoting.RemotingSystemException:
-                        //   java.io.IOException: SSH channel is closed
-                        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
-                        if (rse == null) {
-                            dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName)
-                            dsbc.dsbcResultInterim = 'UNKNOWN'
-                        } else {
-                            // Involve localization?..
-                            // Note we seek some of these strings in IOException as well, just to cover more bases.
-                            if (rse.toString() ==~ /.*(Unexpected termination of the channel|java.nio.channels.ClosedChannelException|hudson.remoting.ProxyException|hudson.remoting.RequestAbortedException|hudson.remoting.Channel.close|hudson.slaves.SlaveComputer.closeChannel|hudson.remoting.Channel.terminate|hudson.remoting.Request.abort).*/
-                            ) {
-                                dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
-                                dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
-                            } else {
-                                String rseRes = "hudson.remoting.RemotingSystemException: " +
-                                    "Message: " + rse.getMessage() +
-                                    "; Cause: " + rse.getCause() +
-                                    "; toString: " + rse.toString()
-                                dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName) // FAILURE technically, but one we could not classify exactly
-                                dsbc.dsbcResultInterim = 'hudson.remoting.RemotingSystemException'
-
-                                def msgEx =
-                                    "A DSBC stage running on node " +
-                                    "'${script.env?.NODE_NAME}' requested " +
-                                    "for stage '${stageName}'" + sbName +
-                                    " completed with an exception:\n" +
-                                    rseRes
-
-                                if (dsbc.enableDebugTraceFailures) {
-                                    dsbc.thisDynamatrix?.countStagesIncrement('DEBUG-EXC-UNKNOWN: ' + rseRes, stageName + sbName) // for debug
-                                    StringWriter errors = new StringWriter()
-                                    rse.printStackTrace(new PrintWriter(errors))
-                                    script.echo "[DEBUG] " + msgEx +
-                                        "\nDetailed trace: " + errors.toString()
-                                } else {
-                                    script.echo "[ERROR] " + msgEx
-                                }
-
-                                this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
-                            }
-                        }
-                        printStackTraceStderrOptional(rse)
-                        throw rse
-                    } catch (IOException | ProxyException | AgentOfflineException /* | java.nio.file.DirectoryNotEmptyException | jenkins.util.io.CompositeIOException */ jioe) {
-                        // Tends to happen with networking lags or agent crash, e.g.:
-                        //   java.io.IOException: Unable to create live FilePath for agentName
-                        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
-                        if (jioe == null) {
-                            dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName)
-                            dsbc.dsbcResultInterim = 'UNKNOWN'
-                        } else {
-                            // Involve localization?..
-                            // Note we seek some of these strings in other Exceptions above as well, just to cover more bases.
-                            if (jioe.toString() ==~ /.*(Unable to create live FilePath for|No space left on device|Unable to remove directory|Unable to delete|Stale NFS file handle|was marked offline|Connection was broken|ChannelClosedException|ClosedChannelException|The channel is closing down or has closed down|Agent was removed|Node is being removed|Unexpected termination of the channel|ProxyException|RequestAbortedException|Channel.close|SlaveComputer.closeChannel|Channel.terminate|Request.abort|DirectoryNotEmptyException|CompositeIOException|DirectoryIteratorException|FileSystemException).*/
-                            ) {
-                                // Note: "No space left" is not exactly a disconnection, but is
-                                // a cause to retry the stage on another agent (or even same one
-                                // after someone else cleans up) rather than fail the build.
-                                // As for "live FilePath", this can mean a Remoting (comms) error.
-                                // Per https://github.com/jenkinsci/workflow-durable-task-step-plugin/blob/master/src/main/java/org/jenkinsci/plugins/workflow/support/steps/FilePathDynamicContext.java
-                                // in this case Jenkins would terminate the build agent connection
-                                dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
-                                dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
-                                // TOTHINK: Raise some alert about disk space?
-                                //  Where/how is best to notify about that?
-                            } else {
-                                String jioeRes = "java.io.IOException: " +
-                                    "Message: " + jioe.getMessage() +
-                                    "; Cause: " + jioe.getCause() +
-                                    "; toString: " + jioe.toString()
-                                dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName) // FAILURE technically, but one we could not classify exactly
-                                dsbc.dsbcResultInterim = 'java.io.IOException'
-
-                                def msgEx =
-                                    "A DSBC stage running on node " +
-                                    "'${script.env?.NODE_NAME}' requested " +
-                                    "for stage '${stageName}'" + sbName +
-                                    " completed with an exception:\n" +
-                                    jioeRes
-
-                                if (dsbc.enableDebugTraceFailures) {
-                                    dsbc.thisDynamatrix?.countStagesIncrement('DEBUG-EXC-UNKNOWN: ' + jioeRes, stageName + sbName) // for debug
-                                    StringWriter errors = new StringWriter()
-                                    jioe.printStackTrace(new PrintWriter(errors))
-                                    script.echo "[DEBUG] " + msgEx +
-                                        "\nDetailed trace: " + errors.toString()
-                                } else {
-                                    script.echo "[ERROR] " + msgEx
-                                }
-
-                                this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
-                            }
-                        }
-                        printStackTraceStderrOptional(jioe)
-                        throw jioe
-                    } catch (InterruptedException jlie) {
-                        // Tends to happen if e.g. Jenkins restarted during build
-                        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
-                        if (jlie == null) {
-                            dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName)
-                            dsbc.dsbcResultInterim = 'UNKNOWN'
-                        } else {
-                            // Involve localization?..
-                            if (jlie.toString() ==~ /.*(Unexpected termination of the channel|Cannot contact .*: java.lang.InterruptedException|java.nio.channels.ClosedChannelException).*/
-                            ) {
-                                dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
-                                dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
-                            } else {
-                                String jlieRes = "java.lang.InterruptedException: " +
-                                    "Message: " + jlie.getMessage() +
-                                    "; Cause: " + jlie.getCause() +
-                                    "; toString: " + jlie.toString()
-                                dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName) // FAILURE technically, but one we could not classify exactly
-                                dsbc.dsbcResultInterim = 'java.lang.InterruptedException'
-
-                                def msgEx =
-                                    "A DSBC stage running on node " +
-                                    "'${script.env?.NODE_NAME}' requested " +
-                                    "for stage '${stageName}'" + sbName +
-                                    " completed with an exception:\n" +
-                                    jlieRes
-
-                                if (dsbc.enableDebugTraceFailures) {
-                                    dsbc.thisDynamatrix?.countStagesIncrement('DEBUG-EXC-UNKNOWN: ' + jlieRes, stageName + sbName) // for debug
-                                    StringWriter errors = new StringWriter()
-                                    jlie.printStackTrace(new PrintWriter(errors))
-                                    script.echo "[DEBUG] " + msgEx +
-                                        "\nDetailed trace: " + errors.toString()
-                                } else {
-                                    script.echo "[ERROR] " + msgEx
-                                }
-
-                                this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
-                            }
-                        }
-                        printStackTraceStderrOptional(jlie)
-                        throw jlie
-                    } catch (GitException gex) {
-                        // DNS unavailable, agent out of disk space
-                        // see also https://github.com/networkupstools/jenkins-dynamatrix/issues/19 about evil force-pushes
-                        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
-                        if (gex == null) {
-                            dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName)
-                            dsbc.dsbcResultInterim = 'UNKNOWN'
-                        } else {
-                            // Involve localization?..
-                            // Note we seek some of these strings in other Exceptions above as well, just to cover more bases.
-                            if (gex.toString() ==~ /.*(Unable to create live FilePath for|No space left on device|Could not resolve host).*/
-                            ) {
-                                // Note: "No space left" is not exactly a disconnection, but is
-                                // a cause to retry the stage on another agent (or even same one
-                                // after someone else cleans up) rather than fail the build.
-                                // As for "live FilePath", this can mean a Remoting (comms) error,
-                                // probably not seen in this stack trace - but just in case...
-                                // Per https://github.com/jenkinsci/workflow-durable-task-step-plugin/blob/master/src/main/java/org/jenkinsci/plugins/workflow/support/steps/FilePathDynamicContext.java
-                                // in this case Jenkins would terminate the build agent connection
-                                dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
-                                dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
-                                // TOTHINK: Raise some alert about disk space?
-                                //  Where/how is best to notify about that?
-                            } else {
-                                String gexRes = "java.io.IOException: " +
-                                    "Message: " + gex.getMessage() +
-                                    "; Cause: " + gex.getCause() +
-                                    "; toString: " + gex.toString()
-                                dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName) // FAILURE technically, but one we could not classify exactly
-                                dsbc.dsbcResultInterim = 'java.io.IOException'
-
-                                def msgEx =
-                                    "A DSBC stage running on node " +
-                                        "'${script.env?.NODE_NAME}' requested " +
-                                        "for stage '${stageName}'" + sbName +
-                                        " completed with an exception:\n" +
-                                        gexRes
-
-                                if (dsbc.enableDebugTraceFailures) {
-                                    dsbc.thisDynamatrix?.countStagesIncrement('DEBUG-EXC-UNKNOWN: ' + gexRes, stageName + sbName) // for debug
-                                    StringWriter errors = new StringWriter()
-                                    gex.printStackTrace(new PrintWriter(errors))
-                                    script.echo "[DEBUG] " + msgEx +
-                                        "\nDetailed trace: " + errors.toString()
-                                } else {
-                                    script.echo "[ERROR] " + msgEx
-                                }
-
-                                this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
-                            }
-                        }
-                        printStackTraceStderrOptional(gex)
-                        throw gex
-                    } catch (Throwable t) {
-                        // This exception may mean or not mean a retryable build failure:
-                        String retryableVerdict = Utils.retryableExceptionVerdict(t)
-
-                        // This attempt has definitely completed, successfully or not.
-                        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
-                        if (retryableVerdict != null) {
-                            // Something known after all, not a DEBUG-EXC-UNKNOWN:
-                            dsbc.thisDynamatrix?.countStagesIncrement(retryableVerdict, stageName + sbName)
-                            dsbc.dsbcResultInterim = retryableVerdict
-                            script.echo "[WARNING] A DSBC stage running on node " +
-                                "'${script.env?.NODE_NAME}' requested for stage '${stageName}'" + sbName +
-                                " threw a retryable exception and was classified as ${retryableVerdict}: " +
-                                Utils.castString(t)
-                        } else {
-                            // No idea what happened (that's for devops to research), but this
-                            // stage has definitely completed, and not in a successful fashion....
-                            dsbc.thisDynamatrix?.countStagesIncrement('DEBUG-EXC-UNKNOWN: ' + Utils.castString(t), stageName + sbName)
-                            dsbc.thisDynamatrix?.countStagesIncrement('FAILURE', stageName + sbName)
-
-                            // FIXME? Keep the report here (another in finally) for good measure?
-                            dsbc.thisDynamatrix?.updateProgressBadge(false, rememberClones)
-                            dsbc.dsbcResultInterim = 'Throwable'
-
-                            String tRes = "Got a Throwable not classified specifically: " +
-                                "Message: " + t.getMessage() +
-                                "; Cause: " + t.getCause() +
-                                "; toString: " + Utils.castString(t)
-
-                            def msgEx =
-                                "[DEBUG] A DSBC stage running on node " +
-                                "'${script.env?.NODE_NAME}' requested " +
-                                "for stage '${stageName}'" + sbName +
-                                " completed with an exception:\n" +
-                                tRes
-
-                            if (dsbc.enableDebugTraceFailures) {
-                                StringWriter errors = new StringWriter()
-                                t.printStackTrace(new PrintWriter(errors))
-                                script.echo "[DEBUG] " + msgEx +
-                                    "\nDetailed trace: " + errors.toString()
-                            } else {
-                                script.echo "[ERROR] " + msgEx
-                            }
-
-                            this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
-                        }
-
-                        printStackTraceStderrOptional(t)
-                        throw t
-                    }
-                    finally {
-                        // Also update after ending a matrix cell, successfully or not
-                        if (dsbc.thisDynamatrix) {
-                            dsbc.thisDynamatrix.updateProgressBadge(false, rememberClones)
-                            if (dsbc.thisDynamatrix.reportPrefixCountStagesExpected != null) {
-                                script.infra.reportGithubStageStatus(stashName,
-                                        dsbc.thisDynamatrix.reportPrefixCountStagesExpected + ": " +
-                                        dsbc.thisDynamatrix.toStringStageCountBestEffort().replaceAll("countStages", ""),
-                                        "PENDING",
-                                        this.dynamatrixGithubNotificationContext)
-                            }
-                        }
-                    }
+                    this.runParstagePayloadWithAccounting(payloadTmp, dsbc, stageName, sbName,
+                        rememberClones, stashName, badgeImageDSBCcaughtException)
                 }
             }
 
@@ -3393,214 +3000,10 @@ class Dynamatrix implements Cloneable {
             // that all build scenarios succeeded in the end, even if we ran
             // more than 100% of originally planned job.
             if (true) { // scoping
-                def parstageCodeTmp = parstageCode
-
+                Closure parstageCodeTmp = parstageCode
                 parstageCode = {
-                    def parstageCompleted = false
-                    while (!parstageCompleted) {
-                        try {
-                            if (enableDebugSysprint)
-                              System.err.println("[${script?.env?.BUILD_TAG}] " +
-                                "[DEBUG]: DSBC requested " +
-                                "for stage '${stageName}'" + sbName +
-                                " starting...")
-
-                            parstageCodeTmp()
-                            // We might throw above, if not - handle the graceful end of stage here:
-
-                            if (enableDebugSysprint)
-                              System.err.println("[${script?.env?.BUILD_TAG}] " +
-                                "[DEBUG]: DSBC requested " +
-                                "for stage '${stageName}'" + sbName +
-                                " finished with verdict " +
-                                "'${dsbc.dsbcResultInterim}'")
-
-                            // might still be failed, just not re-thrown:
-                            switch (dsbc.dsbcResultInterim) {
-                                case [null, 'SUCCESS', 'STARTED', 'RESTARTED', 'COMPLETED', 'ABORTED_SAFE']:
-                                    if (true) { // scoping
-                                        // Calculated above in this method.
-                                        // Or try variant from buildMatrixCellCI:
-                                        String MATRIX_TAG = Utils.prepare_MATRIX_TAG(matrixTag, stageName)
-                                        String buildType = this.getBuildTypeFromGHNContext()
-                                        String msg = "'${buildType}' stage for ${MATRIX_TAG} passed after re-run: ${dsbc.dsbcResultInterim}"
-                                        // Only actually report if this context was previously
-                                        // known by GitHub (as any state)
-                                        script.infra.updateGithubStageStatus(stashName,
-                                            msg, 'SUCCESS', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
-                                            null //dsbc.getLatestDsbcResultLogUrl()
-                                        )
-                                    }
-                                    parstageCompleted = true
-                                    break
-
-                                case ['FAILURE', 'UNSTABLE', 'ABORTED', 'NOT_BUILT']:
-                                    if (true) { // scoping
-                                        // Calculated above in this method.
-                                        // Or try variant from buildMatrixCellCI:
-                                        String MATRIX_TAG = Utils.prepare_MATRIX_TAG(matrixTag, stageName)
-
-                                        String buildType = this.getBuildTypeFromGHNContext()
-                                        String msg = "'${buildType}' stage for ${MATRIX_TAG} did not pass: ${dsbc.dsbcResultInterim}"
-                                        script.infra.reportGithubStageStatus(stashName,
-                                                msg,
-                                                (/*Utils.isRetryableException(XXXXX) ? 'PENDING' : */'FAILURE'),
-                                                "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
-                                                dsbc.getLatestDsbcResultLogUrl())
-                                        parstageCompleted = true
-                                    }
-                                    break
-
-                                case ['AGENT_DISCONNECTED', 'AGENT_TIMEOUT', 'UNKNOWN']:
-                                    script.echo "[DEBUG]: DSBC requested " +
-                                        "for stage '${stageName}'" + sbName +
-                                        " finished with a verdict classified as " +
-                                        "'${dsbc.dsbcResultInterim}' - " +
-                                        "will re-schedule"
-                                    // continue to loop
-                                    break
-
-                                default:
-                                    script.echo "[DEBUG]: DSBC requested " +
-                                        "for stage '${stageName}'" + sbName +
-                                        " finished with unclassified verdict " +
-                                        "'${dsbc.dsbcResultInterim}' - " +
-                                        "will re-schedule"
-                                    // continue to loop
-                                    break
-                            }
-                        } catch (Throwable t) {
-                            if (enableDebugSysprint)
-                              System.err.println("[${script?.env?.BUILD_TAG}] " +
-                                "[DEBUG]: DSBC requested " +
-                                "for stage '${stageName}'" + sbName +
-                                " finished with verdict " +
-                                "'${dsbc.dsbcResultInterim}'" +
-                                "; a Throwable was caught: ${Utils.castString(t)}")
-
-                            String MATRIX_TAG = Utils.prepare_MATRIX_TAG(matrixTag, stageName)
-
-                            switch (dsbc.dsbcResultInterim) {
-                                case [null, 'SUCCESS', 'FAILURE', 'UNSTABLE', 'ABORTED', 'NOT_BUILT']:
-                                    script.echo "[DEBUG]: DSBC requested " +
-                                        "for stage '${stageName}'" + sbName +
-                                        " finished with standard verdict " +
-                                        "'${dsbc.dsbcResultInterim}' but a " +
-                                        "Throwable was caught: ${Utils.castString(t)}"
-
-                                    if (!(dsbc.dsbcResultInterim in [null, 'SUCCESS']) && !(Utils.isRetryableException(t))) {
-                                        // Retryable: are shellcheck retried faults in this reporting category or above?
-                                        try {
-                                            String buildType = this.getBuildTypeFromGHNContext()
-                                            script.infra.reportGithubStageStatus(stashName,
-                                                "'${buildType}' stage for ${MATRIX_TAG} did not pass: ${dsbc.dsbcResultInterim}",
-                                                'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
-                                                dsbc.getLatestDsbcResultLogUrl())
-                                        } catch (Throwable tt) {
-                                            script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
-                                        }
-                                    }
-
-                                    if (dsbc.dsbcResultInterim == null
-                                        && t instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException
-                                    ) {
-                                        script.echo "[DEBUG]: Considering this stage deliberately aborted by script (e.g. timeout) or admin (e.g. obsoleted source)"
-                                        dsbc.dsbcResultInterim = 'ABORTED'
-                                    }
-
-                                    parstageCompleted = true
-                                    break
-
-                                case ['STARTED', 'RESTARTED', 'COMPLETED', 'ABORTED_SAFE',
-                                      'hudson.remoting.RequestAbortedException',
-                                      'hudson.remoting.RemotingSystemException',
-                                      'java.io.IOException',
-                                      'java.lang.InterruptedException'
-                                     ]:
-                                    script.echo "[DEBUG]: DSBC requested " +
-                                        "for stage '${stageName}'" + sbName +
-                                        " finished somehow with unexpected verdict " +
-                                        "'${dsbc.dsbcResultInterim}' and a " +
-                                        "Throwable was caught: ${Utils.castString(t)}"
-
-                                    if (!(dsbc.dsbcResultInterim in ['STARTED', 'RESTARTED', 'COMPLETED', 'ABORTED_SAFE'])) {
-                                        try {
-                                            String buildType = this.getBuildTypeFromGHNContext()
-                                            script.infra.reportGithubStageStatus(stashName,
-                                                "'${buildType}' stage for ${MATRIX_TAG} finished somehow " +
-                                                "with unexpected verdict: ${dsbc.dsbcResultInterim}",
-                                                'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
-                                                dsbc.getLatestDsbcResultLogUrl())
-                                        } catch (Throwable tt) {
-                                            script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
-                                        }
-                                    }
-
-                                    parstageCompleted = true
-                                    break
-
-                                case ['hudson.AbortException']:
-                                    script.echo "[DEBUG]: DSBC requested " +
-                                        "for stage '${stageName}'" + sbName +
-                                        " finished with abortion verdict " +
-                                        "'${dsbc.dsbcResultInterim}' and a " +
-                                        "Throwable was caught: ${Utils.castString(t)}"
-
-                                    try {
-                                        String buildType = this.getBuildTypeFromGHNContext()
-                                        script.infra.reportGithubStageStatus(stashName,
-                                            "'${buildType}' stage for ${MATRIX_TAG} finished " +
-                                            "with abortion verdict: ${dsbc.dsbcResultInterim}",
-                                            'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
-                                            dsbc.getLatestDsbcResultLogUrl())
-                                    } catch (Throwable tt) {
-                                        script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
-                                    }
-
-                                    parstageCompleted = true
-                                    break
-
-                                case ['AGENT_DISCONNECTED', 'AGENT_TIMEOUT', 'UNKNOWN']:
-                                    script.echo "[DEBUG]: DSBC requested " +
-                                        "for stage '${stageName}'" + sbName +
-                                        " finished with a verdict classified as " +
-                                        "'${dsbc.dsbcResultInterim}' - " +
-                                        "will re-schedule"
-                                    // continue to loop
-                                    break
-
-                                default:
-                                    script.echo "[DEBUG]: DSBC requested " +
-                                        "for stage '${stageName}'" + sbName +
-                                        " finished with unclassified verdict " +
-                                        "'${dsbc.dsbcResultInterim}' - " +
-                                        "aborting the stage-running loop; a " +
-                                        "Throwable was caught: ${Utils.castString(t)}"
-
-                                    try {
-                                        String buildType = this.getBuildTypeFromGHNContext()
-                                        script.infra.reportGithubStageStatus(stashName,
-                                            "'${buildType}' stage for ${MATRIX_TAG} finished " +
-                                            "with unclassified verdict: ${dsbc.dsbcResultInterim}",
-                                            'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
-                                            dsbc.getLatestDsbcResultLogUrl())
-                                    } catch (Throwable tt) {
-                                        script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
-                                    }
-
-                                    // DO NOT continue to loop
-                                    parstageCompleted = true
-                                    // Forward the diagnosis to Jenkins
-                                    throw t
-                                    break
-                            } // switch
-                        } // catch
-
-                        if (!parstageCompleted) {
-                            // even if we would loop, not too intensively please
-                            script.sleep(10)
-                        }
-                    } // while
+                    this.runParstageWithRetry(parstageCodeTmp, dsbc, stageName, sbName,
+                        matrixTag, stashName)
                 } // new parstageCode
             }
 
@@ -3611,4 +3014,772 @@ class Dynamatrix implements Cloneable {
         return parallelStages
     } // generateBuildParallelStages()
 
+    private Object runParstagePayloadWithAccounting(Closure payloadTmp,
+            DynamatrixSingleBuildConfig dsbc, String stageName, String sbName,
+            Boolean rememberClones, String stashName, String badgeImageDSBCcaughtException) {
+        dsbc.startNewAttempt()
+        if (dsbc.dsbcResultInterim == null) {
+            dsbc.thisDynamatrix?.countStagesIncrement('STARTED', stageName + sbName)
+        } else {
+            String msgRestart = "[WARNING] Re-starting " +
+                "DSBC requested for stage '" + stageName + sbName +
+                "' which ended with '${dsbc.dsbcResultInterim}' " +
+                "on a previous attempt"
+            this.script.echo msgRestart
+            if (this.enableDebugSysprint) System.out.println("[${this.script?.env?.BUILD_TAG}] " + msgRestart)
+            this.createSummary(msgRestart, null, "${dsbc.objectID}-restarted-${dsbc.startCount}")
+            dsbc.thisDynamatrix?.countStagesIncrement('RESTARTED', stageName + sbName)
+            dsbc.dsbcResultInterim = null
+        }
+
+        // Create or update the yellow-box (badge) report when beginning a matrix cell
+        dsbc.thisDynamatrix?.updateProgressBadge(false, rememberClones)
+        try {
+            Object payloadRes = payloadTmp()
+            if (this.shouldDebugTrace())
+                this.script?.echo "countStagesIncrement(): some verdict after payload, no exception"
+            if (dsbc.dsbcResult != null) {
+                dsbc.thisDynamatrix?.countStagesIncrement(dsbc.dsbcResult, stageName + sbName)
+                dsbc.dsbcResultInterim = dsbc.dsbcResult.toString()
+            } else {
+                if (dsbc.thisDynamatrix?.@trackStageResults?.containsKey(stageName)
+                &&  dsbc.thisDynamatrix?.@trackStageResults[stageName] != null
+                ) {
+                    dsbc.thisDynamatrix?.countStagesIncrement(dsbc.thisDynamatrix?.@trackStageResults[stageName], stageName + sbName)
+                    dsbc.dsbcResultInterim = dsbc.thisDynamatrix?.@trackStageResults[stageName]
+                } else {
+                    dsbc.thisDynamatrix?.countStagesIncrement('SUCCESS', stageName + sbName)
+                    dsbc.dsbcResultInterim = 'SUCCESS'
+                }
+            }
+            dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
+            return payloadRes
+
+            // NOTE: Lots of exception parsers follow, to see if we have a
+            // retryable AGENT_DISCONNECTED situation, or something more severe.
+            // Keep matched strings in sync with Utils.isRetryableException()
+            // which is used by e.g. shellcheck() stages to evaluate whether
+            // to bail out with catchError() quickly or not.
+        } catch (FlowInterruptedException fex) {
+            this.handleFlowInterruptedException(fex, dsbc, stageName, sbName)
+        } catch (AbortException hexA) {
+            this.handleAbortException(hexA, dsbc, stageName, sbName,
+                badgeImageDSBCcaughtException)
+        } catch (RequestAbortedException rae) {
+            this.handleRequestAbortedException(rae, dsbc, stageName, sbName,
+                badgeImageDSBCcaughtException)
+        } catch (RemotingSystemException rse) {
+            this.handleRemotingSystemException(rse, dsbc, stageName, sbName,
+                badgeImageDSBCcaughtException)
+        } catch (IOException | ProxyException | AgentOfflineException /* | java.nio.file.DirectoryNotEmptyException | jenkins.util.io.CompositeIOException */ jioe) {
+            this.handleAgentIoException(jioe, dsbc, stageName, sbName,
+                badgeImageDSBCcaughtException)
+        } catch (InterruptedException jlie) {
+            this.handleInterruptedException(jlie, dsbc, stageName, sbName,
+                badgeImageDSBCcaughtException)
+        } catch (GitException gex) {
+            this.handleGitException(gex, dsbc, stageName, sbName,
+                badgeImageDSBCcaughtException)
+        } catch (Throwable t) {
+            this.handleUnhandledBuildException(t, dsbc, stageName, sbName,
+                rememberClones, badgeImageDSBCcaughtException)
+        } finally {
+            // Also update after ending a matrix cell, successfully or not
+            if (dsbc.thisDynamatrix) {
+                dsbc.thisDynamatrix.updateProgressBadge(false, rememberClones)
+                if (dsbc.thisDynamatrix.reportPrefixCountStagesExpected != null) {
+                    this.script.infra.reportGithubStageStatus(stashName,
+                        dsbc.thisDynamatrix.reportPrefixCountStagesExpected + ": " +
+                        dsbc.thisDynamatrix.toStringStageCountBestEffort().replaceAll("countStages", ""),
+                        "PENDING",
+                        this.dynamatrixGithubNotificationContext)
+                }
+            }
+        }
+    }
+
+    private void runParstageWithRetry(Closure parstageCodeTmp,
+            DynamatrixSingleBuildConfig dsbc, String stageName, String sbName,
+            String matrixTag, String stashName) {
+        boolean parstageCompleted = false
+        while (!parstageCompleted) {
+            try {
+                if (this.enableDebugSysprint)
+                  System.err.println("[${this.script?.env?.BUILD_TAG}] " +
+                    "[DEBUG]: DSBC requested " +
+                    "for stage '${stageName}'" + sbName +
+                    " starting...")
+
+                parstageCodeTmp()
+                // We might throw above, if not - handle the graceful end of stage here:
+
+                if (this.enableDebugSysprint)
+                  System.err.println("[${this.script?.env?.BUILD_TAG}] " +
+                    "[DEBUG]: DSBC requested " +
+                    "for stage '${stageName}'" + sbName +
+                    " finished with verdict " +
+                    "'${dsbc.dsbcResultInterim}'")
+
+                // might still be failed, just not re-thrown:
+                switch (dsbc.dsbcResultInterim) {
+                    case [null, 'SUCCESS', 'STARTED', 'RESTARTED', 'COMPLETED', 'ABORTED_SAFE']:
+                        if (true) { // scoping
+                            // Calculated above in this method.
+                            // Or try variant from buildMatrixCellCI:
+                            String MATRIX_TAG = Utils.prepare_MATRIX_TAG(matrixTag, stageName)
+                            String buildType = this.getBuildTypeFromGHNContext()
+                            String msg = "'${buildType}' stage for ${MATRIX_TAG} passed after re-run: ${dsbc.dsbcResultInterim}"
+                            // Only actually report if this context was previously
+                            // known by GitHub (as any state)
+                            this.script.infra.updateGithubStageStatus(stashName,
+                                msg, 'SUCCESS', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
+                                null //dsbc.getLatestDsbcResultLogUrl()
+                            )
+                        }
+                        parstageCompleted = true
+                        break
+
+                    case ['FAILURE', 'UNSTABLE', 'ABORTED', 'NOT_BUILT']:
+                        if (true) { // scoping
+                            // Calculated above in this method.
+                            // Or try variant from buildMatrixCellCI:
+                            String MATRIX_TAG = Utils.prepare_MATRIX_TAG(matrixTag, stageName)
+
+                            String buildType = this.getBuildTypeFromGHNContext()
+                            String msg = "'${buildType}' stage for ${MATRIX_TAG} did not pass: ${dsbc.dsbcResultInterim}"
+                            this.script.infra.reportGithubStageStatus(stashName,
+                                    msg,
+                                    (/*Utils.isRetryableException(XXXXX) ? 'PENDING' : */'FAILURE'),
+                                    "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
+                                    dsbc.getLatestDsbcResultLogUrl())
+                            parstageCompleted = true
+                        }
+                        break
+
+                    case ['AGENT_DISCONNECTED', 'AGENT_TIMEOUT', 'UNKNOWN']:
+                        this.script.echo "[DEBUG]: DSBC requested " +
+                            "for stage '${stageName}'" + sbName +
+                            " finished with a verdict classified as " +
+                            "'${dsbc.dsbcResultInterim}' - " +
+                            "will re-schedule"
+                        // continue to loop
+                        break
+
+                    default:
+                        this.script.echo "[DEBUG]: DSBC requested " +
+                            "for stage '${stageName}'" + sbName +
+                            " finished with unclassified verdict " +
+                            "'${dsbc.dsbcResultInterim}' - " +
+                            "will re-schedule"
+                        // continue to loop
+                        break
+                }
+            } catch (Throwable t) {
+                if (this.enableDebugSysprint)
+                  System.err.println("[${this.script?.env?.BUILD_TAG}] " +
+                    "[DEBUG]: DSBC requested " +
+                    "for stage '${stageName}'" + sbName +
+                    " finished with verdict " +
+                    "'${dsbc.dsbcResultInterim}'" +
+                    "; a Throwable was caught: ${Utils.castString(t)}")
+
+                String MATRIX_TAG = Utils.prepare_MATRIX_TAG(matrixTag, stageName)
+
+                switch (dsbc.dsbcResultInterim) {
+                    case [null, 'SUCCESS', 'FAILURE', 'UNSTABLE', 'ABORTED', 'NOT_BUILT']:
+                        this.script.echo "[DEBUG]: DSBC requested " +
+                            "for stage '${stageName}'" + sbName +
+                            " finished with standard verdict " +
+                            "'${dsbc.dsbcResultInterim}' but a " +
+                            "Throwable was caught: ${Utils.castString(t)}"
+
+                        if (!(dsbc.dsbcResultInterim in [null, 'SUCCESS']) && !(Utils.isRetryableException(t))) {
+                            // Retryable: are shellcheck retried faults in this reporting category or above?
+                            try {
+                                String buildType = this.getBuildTypeFromGHNContext()
+                                this.script.infra.reportGithubStageStatus(stashName,
+                                    "'${buildType}' stage for ${MATRIX_TAG} did not pass: ${dsbc.dsbcResultInterim}",
+                                    'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
+                                    dsbc.getLatestDsbcResultLogUrl())
+                            } catch (Throwable tt) {
+                                this.script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
+                            }
+                        }
+
+                        if (dsbc.dsbcResultInterim == null
+                            && t instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException
+                        ) {
+                            this.script.echo "[DEBUG]: Considering this stage deliberately aborted by script (e.g. timeout) or admin (e.g. obsoleted source)"
+                            dsbc.dsbcResultInterim = 'ABORTED'
+                        }
+
+                        parstageCompleted = true
+                        break
+
+                    case ['STARTED', 'RESTARTED', 'COMPLETED', 'ABORTED_SAFE',
+                          'hudson.remoting.RequestAbortedException',
+                          'hudson.remoting.RemotingSystemException',
+                          'java.io.IOException',
+                          'java.lang.InterruptedException'
+                         ]:
+                        this.script.echo "[DEBUG]: DSBC requested " +
+                            "for stage '${stageName}'" + sbName +
+                            " finished somehow with unexpected verdict " +
+                            "'${dsbc.dsbcResultInterim}' and a " +
+                            "Throwable was caught: ${Utils.castString(t)}"
+
+                        if (!(dsbc.dsbcResultInterim in ['STARTED', 'RESTARTED', 'COMPLETED', 'ABORTED_SAFE'])) {
+                            try {
+                                String buildType = this.getBuildTypeFromGHNContext()
+                                this.script.infra.reportGithubStageStatus(stashName,
+                                    "'${buildType}' stage for ${MATRIX_TAG} finished somehow " +
+                                    "with unexpected verdict: ${dsbc.dsbcResultInterim}",
+                                    'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
+                                    dsbc.getLatestDsbcResultLogUrl())
+                            } catch (Throwable tt) {
+                                this.script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
+                            }
+                        }
+
+                        parstageCompleted = true
+                        break
+
+                    case ['hudson.AbortException']:
+                        this.script.echo "[DEBUG]: DSBC requested " +
+                            "for stage '${stageName}'" + sbName +
+                            " finished with abortion verdict " +
+                            "'${dsbc.dsbcResultInterim}' and a " +
+                            "Throwable was caught: ${Utils.castString(t)}"
+
+                        try {
+                            String buildType = this.getBuildTypeFromGHNContext()
+                            this.script.infra.reportGithubStageStatus(stashName,
+                                "'${buildType}' stage for ${MATRIX_TAG} finished " +
+                                "with abortion verdict: ${dsbc.dsbcResultInterim}",
+                                'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
+                                dsbc.getLatestDsbcResultLogUrl())
+                        } catch (Throwable tt) {
+                            this.script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
+                        }
+
+                        parstageCompleted = true
+                        break
+
+                    case ['AGENT_DISCONNECTED', 'AGENT_TIMEOUT', 'UNKNOWN']:
+                        this.script.echo "[DEBUG]: DSBC requested " +
+                            "for stage '${stageName}'" + sbName +
+                            " finished with a verdict classified as " +
+                            "'${dsbc.dsbcResultInterim}' - " +
+                            "will re-schedule"
+                        // continue to loop
+                        break
+
+                    default:
+                        this.script.echo "[DEBUG]: DSBC requested " +
+                            "for stage '${stageName}'" + sbName +
+                            " finished with unclassified verdict " +
+                            "'${dsbc.dsbcResultInterim}' - " +
+                            "aborting the stage-running loop; a " +
+                            "Throwable was caught: ${Utils.castString(t)}"
+
+                        try {
+                            String buildType = this.getBuildTypeFromGHNContext()
+                            this.script.infra.reportGithubStageStatus(stashName,
+                                "'${buildType}' stage for ${MATRIX_TAG} finished " +
+                                "with unclassified verdict: ${dsbc.dsbcResultInterim}",
+                                'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
+                                dsbc.getLatestDsbcResultLogUrl())
+                        } catch (Throwable tt) {
+                            this.script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
+                        }
+
+                        // DO NOT continue to loop
+                        parstageCompleted = true
+                        // Forward the diagnosis to Jenkins
+                        throw t
+                        break
+                } // switch
+            } // catch
+
+            if (!parstageCompleted) {
+                // even if we would loop, not too intensively please
+                this.script.sleep(10)
+            }
+        } // while
+    }
+
+    private void handleFlowInterruptedException(FlowInterruptedException fex,
+            DynamatrixSingleBuildConfig dsbc, String stageName, String sbName) {
+        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
+        if (Utils.isStringNotEmpty(dsbc.dsbcResultInterim)
+        &&  (Utils.isMapNotEmpty(dsbc.stageTimeoutSettings)
+             || dsbc.dsbcResultInterim == 'ABORTED_SAFE')
+        ) {
+            // Can be our stageTimeoutSettings handler, not an abortion
+            if (dsbc.dsbcResultInterim != 'ABORTED_SAFE') {
+                if (this.shouldDebugTrace())
+                    this.script?.echo "countStagesIncrement(): some verdict after payload, with exception: fex#1"
+                dsbc.thisDynamatrix?.countStagesIncrement(dsbc.dsbcResultInterim, stageName + sbName)
+            }
+        } else {
+            if (fex == null) {
+                dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName)
+                dsbc.dsbcResultInterim = 'UNKNOWN'
+            } else {
+                String fexres = fex.getResult()
+                if (fexres == null) {
+                    fexres = 'SUCCESS'
+                } else {
+                    StringWriter errors = new StringWriter()
+                    fex.printStackTrace(new PrintWriter(errors))
+                    if (errors.toString().contains("RemovedNodeListener")
+                     || fex.getMessage() ==~ /.*(Timeout waiting for agent to come back).*/
+                    ) {
+                        // at org.jenkinsci.plugins.workflow.support.steps.ExecutorStepExecution$RemovedNodeListener.lambda$onDeleted$3(ExecutorStepExecution.java:288)
+                        fexres = 'AGENT_DISCONNECTED'
+                    }
+                }
+
+                if (this.shouldDebugTrace())
+                    this.script?.echo "countStagesIncrement(): some verdict after payload, with exception: fex#2"
+                dsbc.thisDynamatrix?.countStagesIncrement(fexres, stageName + sbName)
+                dsbc.dsbcResultInterim = fexres
+            }
+        }
+        this.printStackTraceStderrOptional(fex, dsbc, stageName, sbName)
+        throw fex
+    }
+
+    private void handleAbortException(AbortException hexA,
+            DynamatrixSingleBuildConfig dsbc, String stageName, String sbName,
+            String badgeImageDSBCcaughtException) {
+        // This is thrown by steps like "error" and "unstable" (both)
+        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
+        if (this.shouldDebugTrace())
+            this.script?.echo "countStagesIncrement(): some verdict after payload, with exception: hexA"
+        if (dsbc.dsbcResult != null) {
+            dsbc.thisDynamatrix?.countStagesIncrement(dsbc.dsbcResult, stageName + sbName)
+            dsbc.dsbcResultInterim = dsbc.dsbcResult.toString()
+        } else {
+            if (hexA == null) {
+                dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName)
+                dsbc.dsbcResultInterim = 'UNKNOWN'
+            } else {
+                // Involve localization?..
+                // See also "failureLogs" preparation in buildMatrixCellCI
+                switch (hexA.toString().replaceAll('\n', ';')) {
+                    case ~/.*ciWrapSh: agent connection problem.*/ :
+                        // Thrown by/via our vars/sh.groovy step:
+                        // networking faults - something to retry
+                        // (hopefully with another agent, or after
+                        // this one's SSH etc. self-heals):
+                        dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
+                        dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
+                        break
+
+                    case [~/.*buildMatrixCell: workspace problem.*/, ~/.*buildMatrixCell: memory problem.*/] :
+                        dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
+                        dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
+                        break
+
+                    case ~/.*buildMatrixCell: scripting problem.*/ :
+                        dsbc.thisDynamatrix?.countStagesIncrement('FAILURE', stageName + sbName)
+                        dsbc.dsbcResultInterim = 'FAILURE'
+                        break
+
+                    // legacy fallback
+                    case ~/.*(missing workspace|object directory .* does not exist|check .git\/objects\/info\/alternates|(spawn|fork|exec).*Resource temporarily unavailable).*/ :
+                        // For now treat these SCM or workspace
+                        // instantiation issues similar to
+                        // networking faults - something to retry:
+                        dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
+                        dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
+                        break
+
+                    // legacy fallback
+                    case ~/.*Error (fetching|cloning) remote repo.*/ :
+                        // For now treat these SCM issues similar to
+                        // networking faults - something to retry:
+                        dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
+                        dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
+                        break
+
+                    // legacy fallback
+                    case ~/.*bin\/\\S+: cannot open : No such file or directory.*/ :
+                        // in practice FreeBSD agent tends to do this
+                        // (with various programs, often `/bin/sh`)
+                        // when makefile variables for source/target
+                        // files resolve into empty strings, so not
+                        // 'AGENT_DISCONNECTED' but a 'FAILURE' here:
+                        dsbc.thisDynamatrix?.countStagesIncrement('FAILURE', stageName + sbName)
+                        dsbc.dsbcResultInterim = 'FAILURE'
+                        break
+
+                    case ~/.*script returned exit code [^0].*/ :
+                        dsbc.thisDynamatrix?.countStagesIncrement('FAILURE', stageName + sbName)
+                        dsbc.dsbcResultInterim = 'FAILURE'
+                        break
+
+                    default:
+                        String hexAres = "hudson.AbortException: " +
+                            "Message: " + hexA.getMessage() +
+                            "; Cause: " + hexA.getCause() +
+                            "; toString: " + hexA.toString()
+                        dsbc.thisDynamatrix?.countStagesIncrement('FAILURE', stageName + sbName) // could be unstable, learn how to differentiate?
+                        dsbc.dsbcResultInterim = 'hudson.AbortException'
+
+                        String msgEx =
+                            "A DSBC stage running on node " +
+                            "'${this.script.env?.NODE_NAME}' requested " +
+                            "for stage '${stageName}'" + sbName +
+                            " completed with an exception:\n" +
+                            hexAres
+
+                        if (dsbc.enableDebugTraceFailures) {
+                            dsbc.thisDynamatrix?.countStagesIncrement('DEBUG-EXC-FAILURE: ' + hexAres, stageName + sbName) // for debug
+                            StringWriter errors = new StringWriter()
+                            hexA.printStackTrace(new PrintWriter(errors))
+                            this.script.echo "[DEBUG] " + msgEx +
+                                "\nDetailed trace: " + errors.toString()
+                        } else {
+                            this.script.echo "[ERROR] " + msgEx
+                        }
+
+                        this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
+                        break
+                }
+            }
+        }
+        this.printStackTraceStderrOptional(hexA, dsbc, stageName, sbName)
+        throw hexA
+    }
+
+    private void handleRequestAbortedException(RequestAbortedException rae,
+            DynamatrixSingleBuildConfig dsbc, String stageName, String sbName,
+            String badgeImageDSBCcaughtException) {
+        // https://javadoc.jenkins.io/component/remoting/hudson/remoting/RequestAbortedException.html
+        // > Signals that the communication is aborted and thus
+        // > the pending Request will never recover its Response.
+        // hudson.remoting.RequestAbortedException: java.io.IOException:
+        // Unexpected termination of the channel
+        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
+        if (rae == null) {
+            dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName)
+            dsbc.dsbcResultInterim = 'UNKNOWN'
+        } else {
+            // Involve localization?..
+            // Note we seek some of these strings in IOException as well, just to cover more bases.
+            if (rae.toString() ==~ /.*(Unexpected termination of the channel|java.nio.channels.ClosedChannelException|hudson.remoting.ProxyException|hudson.remoting.RequestAbortedException|hudson.remoting.Channel.close|hudson.slaves.SlaveComputer.closeChannel|hudson.remoting.Channel.terminate|hudson.remoting.Request.abort).*/
+            ) {
+                dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
+                dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
+            } else {
+                String raeRes = "hudson.remoting.RequestAbortedException: " +
+                    "Message: " + rae.getMessage() +
+                    "; Cause: " + rae.getCause() +
+                    "; toString: " + rae.toString()
+                dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName) // FAILURE technically, but one we could not classify exactly
+                dsbc.dsbcResultInterim = 'hudson.remoting.RequestAbortedException'
+
+                String msgEx =
+                    "A DSBC stage running on node " +
+                    "'${this.script.env?.NODE_NAME}' requested " +
+                    "for stage '${stageName}'" + sbName +
+                    " completed with an exception:\n" +
+                    raeRes
+
+                if (dsbc.enableDebugTraceFailures) {
+                    dsbc.thisDynamatrix?.countStagesIncrement('DEBUG-EXC-UNKNOWN: ' + raeRes, stageName + sbName) // for debug
+                    StringWriter errors = new StringWriter()
+                    rae.printStackTrace(new PrintWriter(errors))
+                    this.script.echo "[DEBUG] " + msgEx +
+                        "\nDetailed trace: " + errors.toString()
+                } else {
+                    this.script.echo "[ERROR] " + msgEx
+                }
+
+                this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
+            }
+        }
+        this.printStackTraceStderrOptional(rae, dsbc, stageName, sbName)
+        throw rae
+    }
+
+    private void handleRemotingSystemException(RemotingSystemException rse,
+            DynamatrixSingleBuildConfig dsbc, String stageName, String sbName,
+            String badgeImageDSBCcaughtException) {
+        // Tends to happen with networking lags or agent crash, e.g.:
+        //   hudson.remoting.RemotingSystemException:
+        //   java.io.IOException: SSH channel is closed
+        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
+        if (rse == null) {
+            dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName)
+            dsbc.dsbcResultInterim = 'UNKNOWN'
+        } else {
+            // Involve localization?..
+            // Note we seek some of these strings in IOException as well, just to cover more bases.
+            if (rse.toString() ==~ /.*(Unexpected termination of the channel|java.nio.channels.ClosedChannelException|hudson.remoting.ProxyException|hudson.remoting.RequestAbortedException|hudson.remoting.Channel.close|hudson.slaves.SlaveComputer.closeChannel|hudson.remoting.Channel.terminate|hudson.remoting.Request.abort).*/
+            ) {
+                dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
+                dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
+            } else {
+                String rseRes = "hudson.remoting.RemotingSystemException: " +
+                    "Message: " + rse.getMessage() +
+                    "; Cause: " + rse.getCause() +
+                    "; toString: " + rse.toString()
+                dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName) // FAILURE technically, but one we could not classify exactly
+                dsbc.dsbcResultInterim = 'hudson.remoting.RemotingSystemException'
+
+                String msgEx =
+                    "A DSBC stage running on node " +
+                    "'${this.script.env?.NODE_NAME}' requested " +
+                    "for stage '${stageName}'" + sbName +
+                    " completed with an exception:\n" +
+                    rseRes
+
+                if (dsbc.enableDebugTraceFailures) {
+                    dsbc.thisDynamatrix?.countStagesIncrement('DEBUG-EXC-UNKNOWN: ' + rseRes, stageName + sbName) // for debug
+                    StringWriter errors = new StringWriter()
+                    rse.printStackTrace(new PrintWriter(errors))
+                    this.script.echo "[DEBUG] " + msgEx +
+                        "\nDetailed trace: " + errors.toString()
+                } else {
+                    this.script.echo "[ERROR] " + msgEx
+                }
+
+                this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
+            }
+        }
+        this.printStackTraceStderrOptional(rse, dsbc, stageName, sbName)
+        throw rse
+    }
+
+    private void handleAgentIoException(Throwable jioe,
+            DynamatrixSingleBuildConfig dsbc, String stageName, String sbName,
+            String badgeImageDSBCcaughtException) {
+        // Tends to happen with networking lags or agent crash, e.g.:
+        //   java.io.IOException: Unable to create live FilePath for agentName
+        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
+        if (jioe == null) {
+            dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName)
+            dsbc.dsbcResultInterim = 'UNKNOWN'
+        } else {
+            // Involve localization?..
+            // Note we seek some of these strings in other Exceptions above as well, just to cover more bases.
+            if (jioe.toString() ==~ /.*(Unable to create live FilePath for|No space left on device|Unable to remove directory|Unable to delete|Stale NFS file handle|was marked offline|Connection was broken|ChannelClosedException|ClosedChannelException|The channel is closing down or has closed down|Agent was removed|Node is being removed|Unexpected termination of the channel|ProxyException|RequestAbortedException|Channel.close|SlaveComputer.closeChannel|Channel.terminate|Request.abort|DirectoryNotEmptyException|CompositeIOException|DirectoryIteratorException|FileSystemException).*/
+            ) {
+                // Note: "No space left" is not exactly a disconnection, but is
+                // a cause to retry the stage on another agent (or even same one
+                // after someone else cleans up) rather than fail the build.
+                // As for "live FilePath", this can mean a Remoting (comms) error.
+                // Per https://github.com/jenkinsci/workflow-durable-task-step-plugin/blob/master/src/main/java/org/jenkinsci/plugins/workflow/support/steps/FilePathDynamicContext.java
+                // in this case Jenkins would terminate the build agent connection
+                dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
+                dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
+                // TOTHINK: Raise some alert about disk space?
+                //  Where/how is best to notify about that?
+            } else {
+                String jioeRes = "java.io.IOException: " +
+                    "Message: " + jioe.getMessage() +
+                    "; Cause: " + jioe.getCause() +
+                    "; toString: " + jioe.toString()
+                dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName) // FAILURE technically, but one we could not classify exactly
+                dsbc.dsbcResultInterim = 'java.io.IOException'
+
+                String msgEx =
+                    "A DSBC stage running on node " +
+                    "'${this.script.env?.NODE_NAME}' requested " +
+                    "for stage '${stageName}'" + sbName +
+                    " completed with an exception:\n" +
+                    jioeRes
+
+                if (dsbc.enableDebugTraceFailures) {
+                    dsbc.thisDynamatrix?.countStagesIncrement('DEBUG-EXC-UNKNOWN: ' + jioeRes, stageName + sbName) // for debug
+                    StringWriter errors = new StringWriter()
+                    jioe.printStackTrace(new PrintWriter(errors))
+                    this.script.echo "[DEBUG] " + msgEx +
+                        "\nDetailed trace: " + errors.toString()
+                } else {
+                    this.script.echo "[ERROR] " + msgEx
+                }
+
+                this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
+            }
+        }
+        this.printStackTraceStderrOptional(jioe, dsbc, stageName, sbName)
+        throw jioe
+    }
+
+    private void handleInterruptedException(InterruptedException jlie,
+            DynamatrixSingleBuildConfig dsbc, String stageName, String sbName,
+            String badgeImageDSBCcaughtException) {
+        // Tends to happen if e.g. Jenkins restarted during build
+        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
+        if (jlie == null) {
+            dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName)
+            dsbc.dsbcResultInterim = 'UNKNOWN'
+        } else {
+            // Involve localization?..
+            if (jlie.toString() ==~ /.*(Unexpected termination of the channel|Cannot contact .*: java.lang.InterruptedException|java.nio.channels.ClosedChannelException).*/
+            ) {
+                dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
+                dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
+            } else {
+                String jlieRes = "java.lang.InterruptedException: " +
+                    "Message: " + jlie.getMessage() +
+                    "; Cause: " + jlie.getCause() +
+                    "; toString: " + jlie.toString()
+                dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName) // FAILURE technically, but one we could not classify exactly
+                dsbc.dsbcResultInterim = 'java.lang.InterruptedException'
+
+                String msgEx =
+                    "A DSBC stage running on node " +
+                    "'${this.script.env?.NODE_NAME}' requested " +
+                    "for stage '${stageName}'" + sbName +
+                    " completed with an exception:\n" +
+                    jlieRes
+
+                if (dsbc.enableDebugTraceFailures) {
+                    dsbc.thisDynamatrix?.countStagesIncrement('DEBUG-EXC-UNKNOWN: ' + jlieRes, stageName + sbName) // for debug
+                    StringWriter errors = new StringWriter()
+                    jlie.printStackTrace(new PrintWriter(errors))
+                    this.script.echo "[DEBUG] " + msgEx +
+                        "\nDetailed trace: " + errors.toString()
+                } else {
+                    this.script.echo "[ERROR] " + msgEx
+                }
+
+                this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
+            }
+        }
+        this.printStackTraceStderrOptional(jlie, dsbc, stageName, sbName)
+        throw jlie
+    }
+
+    private void handleGitException(GitException gex,
+            DynamatrixSingleBuildConfig dsbc, String stageName, String sbName,
+            String badgeImageDSBCcaughtException) {
+        // DNS unavailable, agent out of disk space
+        // see also https://github.com/networkupstools/jenkins-dynamatrix/issues/19 about evil force-pushes
+        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
+        if (gex == null) {
+            dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName)
+            dsbc.dsbcResultInterim = 'UNKNOWN'
+        } else {
+            // Involve localization?..
+            // Note we seek some of these strings in other Exceptions above as well, just to cover more bases.
+            if (gex.toString() ==~ /.*(Unable to create live FilePath for|No space left on device|Could not resolve host).*/
+            ) {
+                // Note: "No space left" is not exactly a disconnection, but is
+                // a cause to retry the stage on another agent (or even same one
+                // after someone else cleans up) rather than fail the build.
+                // As for "live FilePath", this can mean a Remoting (comms) error,
+                // probably not seen in this stack trace - but just in case...
+                // Per https://github.com/jenkinsci/workflow-durable-task-step-plugin/blob/master/src/main/java/org/jenkinsci/plugins/workflow/support/steps/FilePathDynamicContext.java
+                // in this case Jenkins would terminate the build agent connection
+                dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
+                dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
+                // TOTHINK: Raise some alert about disk space?
+                //  Where/how is best to notify about that?
+            } else {
+                String gexRes = "java.io.IOException: " +
+                    "Message: " + gex.getMessage() +
+                    "; Cause: " + gex.getCause() +
+                    "; toString: " + gex.toString()
+                dsbc.thisDynamatrix?.countStagesIncrement('UNKNOWN', stageName + sbName) // FAILURE technically, but one we could not classify exactly
+                dsbc.dsbcResultInterim = 'java.io.IOException'
+
+                String msgEx =
+                    "A DSBC stage running on node " +
+                    "'${this.script.env?.NODE_NAME}' requested " +
+                    "for stage '${stageName}'" + sbName +
+                    " completed with an exception:\n" +
+                    gexRes
+
+                if (dsbc.enableDebugTraceFailures) {
+                    dsbc.thisDynamatrix?.countStagesIncrement('DEBUG-EXC-UNKNOWN: ' + gexRes, stageName + sbName) // for debug
+                    StringWriter errors = new StringWriter()
+                    gex.printStackTrace(new PrintWriter(errors))
+                    this.script.echo "[DEBUG] " + msgEx +
+                        "\nDetailed trace: " + errors.toString()
+                } else {
+                    this.script.echo "[ERROR] " + msgEx
+                }
+
+                this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
+            }
+        }
+        this.printStackTraceStderrOptional(gex, dsbc, stageName, sbName)
+        throw gex
+    }
+
+    /** Handle exceptions not matched by the stage-specific catch clauses. */
+    private void handleUnhandledBuildException(Throwable t,
+            DynamatrixSingleBuildConfig dsbc, String stageName, String sbName,
+            Boolean rememberClones, String badgeImageDSBCcaughtException) {
+        // This exception may mean or not mean a retryable build failure:
+        String retryableVerdict = Utils.retryableExceptionVerdict(t)
+
+        // This attempt has definitely completed, successfully or not.
+        dsbc.thisDynamatrix?.countStagesIncrement('COMPLETED', stageName + sbName)
+        if (retryableVerdict != null) {
+            // Something known after all, not a DEBUG-EXC-UNKNOWN:
+            dsbc.thisDynamatrix?.countStagesIncrement(retryableVerdict, stageName + sbName)
+            dsbc.dsbcResultInterim = retryableVerdict
+            script.echo "[WARNING] A DSBC stage running on node " +
+                "'${script.env?.NODE_NAME}' requested for stage '${stageName}'" + sbName +
+                " threw a retryable exception and was classified as ${retryableVerdict}: " +
+                Utils.castString(t)
+        } else {
+            // No idea what happened (that's for devops to research), but this
+            // stage has definitely completed, and not in a successful fashion....
+            dsbc.thisDynamatrix?.countStagesIncrement('DEBUG-EXC-UNKNOWN: ' + Utils.castString(t), stageName + sbName)
+            dsbc.thisDynamatrix?.countStagesIncrement('FAILURE', stageName + sbName)
+
+            // FIXME? Keep the report here (another in finally) for good measure?
+            dsbc.thisDynamatrix?.updateProgressBadge(false, rememberClones)
+            dsbc.dsbcResultInterim = 'Throwable'
+
+            String tRes = "Got a Throwable not classified specifically: " +
+                "Message: " + t.getMessage() +
+                "; Cause: " + t.getCause() +
+                "; toString: " + Utils.castString(t)
+
+            def msgEx =
+                "[DEBUG] A DSBC stage running on node " +
+                "'${script.env?.NODE_NAME}' requested " +
+                "for stage '${stageName}'" + sbName +
+                " completed with an exception:\n" +
+                tRes
+
+            if (dsbc.enableDebugTraceFailures) {
+                StringWriter errors = new StringWriter()
+                t.printStackTrace(new PrintWriter(errors))
+                script.echo "[DEBUG] " + msgEx +
+                    "\nDetailed trace: " + errors.toString()
+            } else {
+                script.echo "[ERROR] " + msgEx
+            }
+
+            this.createSummary(msgEx, badgeImageDSBCcaughtException, "${dsbc.objectID}-exception-${dsbc.startCount}")
+        }
+
+        this.printStackTraceStderrOptional(t, dsbc, stageName, sbName)
+        throw t
+    }
+
+    private void printStackTraceStderrOptional(Throwable t,
+            DynamatrixSingleBuildConfig dsbc, String stageName, String sbName) {
+        if (enableDebugSysprint) {
+            StringWriter errors = new StringWriter()
+            t.printStackTrace(new PrintWriter(errors))
+            System.err.println("[${script?.env?.BUILD_TAG}] " +
+                "[DEBUG]: DSBC requested " +
+                "for stage '${stageName}'" + sbName +
+                " threw an exception and got interim " +
+                "verdict '${dsbc.dsbcResultInterim}': " +
+                errors.toString()
+                )
+        }
+    }
 }
