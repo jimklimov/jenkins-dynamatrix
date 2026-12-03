@@ -370,6 +370,7 @@ def pipelineBody(Map dynacfgBase = [:], Map dynacfgPipeline = [:]) {
         stage("Initial discovery") {
             Map parInitial = [:]
             Boolean stashAndChangedFilesKnown = false
+            Boolean stashAndChangedFilesFailed = false
 
             def stashSrcClosure = {
 /*
@@ -383,20 +384,25 @@ def pipelineBody(Map dynacfgBase = [:], Map dynacfgPipeline = [:]) {
  * methods should wait on, so it is safe to proceed into the quick build
  * matrix to not delay with agents that prefer to use "scm" or "scm-ws".
  */
-                if (infra.labelCheckoutWorker() != infra.labelDefaultWorker()) {
-                    node(infra.labelCheckoutWorker()) {
+                try {
+                    if (infra.labelCheckoutWorker() != infra.labelDefaultWorker()) {
+                        node(infra.labelCheckoutWorker()) {
+                            stashCleanSrc(dynacfgPipeline.get("stashnameSrc"), dynacfgPipeline?.bodyStashCmd)
+                            changedFiles = infra.listChangedFiles()
+                        }
+                    } else {
+                        // Already on worker suitable for checkouts,
+                        // do not need to block requiring a node here
                         stashCleanSrc(dynacfgPipeline.get("stashnameSrc"), dynacfgPipeline?.bodyStashCmd)
                         changedFiles = infra.listChangedFiles()
                     }
-                } else {
-                    // Already on worker suitable for checkouts,
-                    // do not need to block requiring a node here
-                    stashCleanSrc(dynacfgPipeline.get("stashnameSrc"), dynacfgPipeline?.bodyStashCmd)
-                    changedFiles = infra.listChangedFiles()
-                }
 
-                echo "This build involves the following changedFiles list: ${changedFiles.toString()}"
-                stashAndChangedFilesKnown = true
+                    echo "This build involves the following changedFiles list: ${changedFiles.toString()}"
+                    stashAndChangedFilesKnown = true
+                } catch (Throwable t) {
+                    echo "FAILED to stash source for workers: ${t}"
+                    stashAndChangedFilesFailed = true
+                }
             }
 
             stage('Investigate Node caps and prepare Dynamatrix object') {
@@ -496,9 +502,12 @@ def pipelineBody(Map dynacfgBase = [:], Map dynacfgPipeline = [:]) {
                         }
                     } catch (Throwable ignore) {}   // no-op
 
-                    if (!stashAndChangedFilesKnown) {
+                    if (!stashAndChangedFilesKnown && !stashAndChangedFilesFailed) {
                         echo "WAITING until 'Stash source for workers' part is done and we also know the list of changed files..."
-                        waitUntil { stashAndChangedFilesKnown }
+                        waitUntil { stashAndChangedFilesKnown || stashAndChangedFilesFailed }
+                        if (stashAndChangedFilesFailed) {
+                            error "ABORTING quick-test phase after 'Stash source for workers' part has failed"
+                        }
                         echo "PROCEEDING with quick-test phase after 'Stash source for workers' part is done and we also know the list of changed files"
                     }
 
