@@ -60,6 +60,14 @@ Pull request entries link to the pull request, and GitHub branch builds link to
 the corresponding branch page (for example,
 `https://github.com/networkupstools/nut/tree/mergetrain/20261123`).
 
+An `InterruptedException` is treated as an agent disconnection only when its
+stack trace shows the Jenkins remoting `Channel.call`/`FilePath.mkdirs` path
+while durable-task control-directory setup is starting; that cell is retried
+rather than immediately reporting a failed per-cell GitHub status. In fail-fast
+mode, recognized retryable exceptions reach this retry handling before the
+matrix-wide abort flag is raised; non-retryable failures still trigger fail-fast
+behavior.
+
 What and why
 ~~~~~~~~~~~~
 
