@@ -52,6 +52,26 @@ class UtilsRetryableExceptionTest {
     }
 
     @Test
+    void testDurableTaskScriptWriteInterruptionIsRetryable() {
+        InterruptedException exception = new InterruptedException()
+        exception.setStackTrace([
+            new StackTraceElement('hudson.remoting.Request', 'call', 'Request.java', 179),
+            new StackTraceElement('hudson.remoting.Channel', 'call', 'Channel.java', 1107),
+            new StackTraceElement('hudson.FilePath', 'act', 'FilePath.java', 1245),
+            new StackTraceElement('hudson.FilePath', 'act', 'FilePath.java', 1234),
+            new StackTraceElement('hudson.FilePath', 'write', 'FilePath.java', 2552),
+            new StackTraceElement('org.jenkinsci.plugins.durabletask.BourneShellScript',
+                'launchWithCookie', 'BourneShellScript.java', 145),
+            new StackTraceElement('org.jenkinsci.plugins.durabletask.FileMonitoringTask',
+                'launch', 'FileMonitoringTask.java', 132),
+            new StackTraceElement('org.jenkinsci.plugins.workflow.steps.durable_task.DurableTaskStep$Execution',
+                'start', 'DurableTaskStep.java', 330)
+        ] as StackTraceElement[])
+
+        assertEquals("AGENT_DISCONNECTED", Utils.retryableExceptionVerdict(exception))
+    }
+
+    @Test
     void testUnknownExceptionHasNoRetryVerdict() {
         assertNull(Utils.retryableExceptionVerdict(new IllegalStateException("unexpected application error")))
     }

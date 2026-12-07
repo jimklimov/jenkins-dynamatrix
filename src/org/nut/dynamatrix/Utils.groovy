@@ -116,8 +116,8 @@ class Utils {
     }
 
     /**
-     * Recognize the Jenkins remoting interruption seen while Durable Task
-     * creates its control directory on an agent.
+     * Recognize Jenkins remoting interruptions seen while Durable Task
+     * prepares its control directory or writes its launch script on an agent.
      */
     @NonCPS
     public static boolean isRemotingInterruptionDuringDurableTaskSetup(Throwable t) {
@@ -153,6 +153,10 @@ class Utils {
          *   	buildMatrixCellCI.call(buildMatrixCellCI.groovy:468)
          *   	___cps.transform___(Native Method)
          *   ...
+         *
+         * A second observed Durable Task launch path has the same remoting
+         * wait, then FilePath.write -> BourneShellScript.launchWithCookie
+         * -> FileMonitoringTask.launch -> DurableTaskStep$Execution.start.
          */
         if (!(t instanceof InterruptedException)) return false
 
@@ -160,6 +164,9 @@ class Utils {
         int channelCall = -1
         int filePathMkdirs = -1
         int setupControlDir = -1
+        int filePathWrite = -1
+        int launchWithCookie = -1
+        int fileMonitoringLaunch = -1
         int durableTaskStart = -1
         StackTraceElement[] frames = t.getStackTrace()
         for (int i = 0; i < frames.length; i++) {
@@ -174,17 +181,34 @@ class Utils {
                 && frame.getClassName() == 'org.jenkinsci.plugins.durabletask.FileMonitoringTask$FileMonitoringController'
                 && frame.getMethodName() == 'setupControlDir')
                 setupControlDir = i
+            if (filePathWrite < 0 && frame.getClassName() == 'hudson.FilePath' && frame.getMethodName() == 'write')
+                filePathWrite = i
+            if (launchWithCookie < 0
+                && frame.getClassName() == 'org.jenkinsci.plugins.durabletask.BourneShellScript'
+                && frame.getMethodName() == 'launchWithCookie')
+                launchWithCookie = i
+            if (fileMonitoringLaunch < 0
+                && frame.getClassName() == 'org.jenkinsci.plugins.durabletask.FileMonitoringTask'
+                && frame.getMethodName() == 'launch')
+                fileMonitoringLaunch = i
             if (durableTaskStart < 0
                 && frame.getClassName() == 'org.jenkinsci.plugins.workflow.steps.durable_task.DurableTaskStep$Execution'
                 && frame.getMethodName() == 'start')
                 durableTaskStart = i
         }
 
-        return (requestCall >= 0
+        boolean controlDirectorySetup = (requestCall >= 0
             && channelCall > requestCall
             && filePathMkdirs > channelCall
             && setupControlDir > filePathMkdirs
             && durableTaskStart > setupControlDir)
+        boolean launchScriptWrite = (requestCall >= 0
+            && channelCall > requestCall
+            && filePathWrite > channelCall
+            && launchWithCookie > filePathWrite
+            && fileMonitoringLaunch > launchWithCookie
+            && durableTaskStart > fileMonitoringLaunch)
+        return controlDirectorySetup || launchScriptWrite
     }
 
     /**
