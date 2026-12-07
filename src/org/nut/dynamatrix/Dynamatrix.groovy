@@ -2899,41 +2899,7 @@ class Dynamatrix implements Cloneable {
                 Closure payloadTmp = payload
 
                 payload = {
-                    // We allow the setting change to take effect at run-time,
-                    // e.g. to generate the parallels and to configure the
-                    // "parent" dynamatrix failFast field in any order.
-                    // So this is not a conditional redefinition of payload
-                    // (which for some reason did not work anyway), but an
-                    // "always redefined" conditional way to run the payload.
-                    if (dsbc.thisDynamatrix?.failFast) {
-                        if (dsbc.thisDynamatrix?.mustAbort || !(script?.currentBuild?.result in [null, 'SUCCESS'])) {
-                            script.echo "Aborting single build scenario for stage '${stageName}' due to raised mustAbort flag or known build failure elsewhere"
-                            if (this.shouldDebugTrace())
-                                script.echo "countStagesIncrement(): ABORTED_SAFE: failFast + mustAbort"
-                            dsbc.thisDynamatrix?.countStagesIncrement('ABORTED_SAFE', stageName + sbName)
-                            dsbc.dsbcResultInterim = 'ABORTED_SAFE'
-                            throw new FlowInterruptedException(Result.NOT_BUILT)
-
-                            //script?.currentBuild?.result = 'ABORTED'
-                            //throw new FlowInterruptedException(Result.ABORTED)
-                        }
-
-                        def payloadRes = null
-                        try {
-                            payloadRes = payloadTmp()
-                            if (!(script?.currentBuild?.result in [null, 'SUCCESS'])) {
-                                script.echo "Raising mustAbort flag to prevent build scenarios which did not yet start from starting, fault detected after stage '${stageName}': current build result is now at best ${script?.currentBuild?.result}"
-                                dsbc.thisDynamatrix?.mustAbort = true
-                                // mangle payloadRes ?
-                            }
-                        } catch (Exception ex) {
-                            script.echo "Raising mustAbort flag to prevent build scenarios which did not yet start from starting, fault detected after stage '${stageName}': got exception: ${ex.toString()}"
-                            dsbc.thisDynamatrix?.mustAbort = true
-                        }
-                        return payloadRes
-                    } else {
-                        payloadTmp()
-                    }
+                    this.runParstageWithFailFast(payloadTmp, dsbc, stageName, sbName)
                 }
             }
 
@@ -3013,6 +2979,48 @@ class Dynamatrix implements Cloneable {
 
         return parallelStages
     } // generateBuildParallelStages()
+
+    private Object runParstageWithFailFast(Closure payloadTmp,
+            DynamatrixSingleBuildConfig dsbc, String stageName, String sbName) {
+        // We allow the setting change to take effect at run-time,
+        // e.g. to generate the parallels and to configure the
+        // "parent" dynamatrix failFast field in any order.
+        // So this is not a conditional redefinition of payload
+        // (which for some reason did not work anyway), but an
+        // "always redefined" conditional way to run the payload.
+        if (dsbc.thisDynamatrix?.failFast) {
+            if (dsbc.thisDynamatrix?.mustAbort || !(script?.currentBuild?.result in [null, 'SUCCESS'])) {
+                script.echo "Aborting single build scenario for stage '${stageName}' due to raised mustAbort flag or known build failure elsewhere"
+                if (this.shouldDebugTrace())
+                    script.echo "countStagesIncrement(): ABORTED_SAFE: failFast + mustAbort"
+                dsbc.thisDynamatrix?.countStagesIncrement('ABORTED_SAFE', stageName + sbName)
+                dsbc.dsbcResultInterim = 'ABORTED_SAFE'
+                throw new FlowInterruptedException(Result.NOT_BUILT)
+
+                //script?.currentBuild?.result = 'ABORTED'
+                //throw new FlowInterruptedException(Result.ABORTED)
+            }
+
+            try {
+                Object payloadRes = payloadTmp()
+                if (!(script?.currentBuild?.result in [null, 'SUCCESS'])) {
+                    script.echo "Raising mustAbort flag to prevent build scenarios which did not yet start from starting, fault detected after stage '${stageName}': current build result is now at best ${script?.currentBuild?.result}"
+                    dsbc.thisDynamatrix?.mustAbort = true
+                    // mangle payloadRes ?
+                }
+                return payloadRes
+            } catch (Exception ex) {
+                boolean retryable = Utils.isRetryableException(ex)
+                script.echo "Fail-fast handling exception in stage '${stageName}': ${ex.toString()}" +
+                    (retryable ? '; allowing the cell retry before aborting other scenarios' : '; raising mustAbort to prevent scenarios which did not yet start')
+                if (!retryable) {
+                    dsbc.thisDynamatrix?.mustAbort = true
+                }
+                throw ex
+            }
+        }
+        return payloadTmp()
+    }
 
     private Object runParstagePayloadWithAccounting(Closure payloadTmp,
             DynamatrixSingleBuildConfig dsbc, String stageName, String sbName,
