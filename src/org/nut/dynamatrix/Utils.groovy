@@ -116,6 +116,78 @@ class Utils {
     }
 
     /**
+     * Recognize the Jenkins remoting interruption seen while Durable Task
+     * creates its control directory on an agent.
+     */
+    @NonCPS
+    public static boolean isRemotingInterruptionDuringDurableTaskSetup(Throwable t) {
+        /* Handle the following typical call stack which dies 5 minutes into
+         * the wait below. We had several build cells aborted and not retried
+         * before, they all started with "unhandled java.lang.InterruptedException"
+         * and involved the same call stack for mkdirs in the Channel.call that
+         * was last known to wait:
+         *
+         * Found unhandled java.lang.InterruptedException exception:
+         *  java.base/java.lang.Object.wait0(Native Method)
+         *   	java.base/java.lang.Object.wait(Object.java:366)
+         *   	hudson.remoting.Request.call(Request.java:179)
+         *   	hudson.remoting.Channel.call(Channel.java:1107)
+         *   	hudson.FilePath.act(FilePath.java:1245)
+         *   	hudson.FilePath.act(FilePath.java:1234)
+         *   	hudson.FilePath.mkdirs(FilePath.java:1425)
+         *   	PluginClassLoader for durable-task//org.jenkinsci.plugins.durabletask.FileMonitoringTask$FileMonitoringController.setupControlDir(FileMonitoringTask.java:309)
+         *   	PluginClassLoader for durable-task//org.jenkinsci.plugins.durabletask.FileMonitoringTask$FileMonitoringController.<init>(FileMonitoringTask.java:297)
+         *   	PluginClassLoader for durable-task//org.jenkinsci.plugins.durabletask.BourneShellScript$ShellController.<init>(BourneShellScript.java:290)
+         *   	PluginClassLoader for durable-task//org.jenkinsci.plugins.durabletask.BourneShellScript.launchWithCookie(BourneShellScript.java:140)
+         *   	PluginClassLoader for durable-task//org.jenkinsci.plugins.durabletask.FileMonitoringTask.launch(FileMonitoringTask.java:132)
+         *   	PluginClassLoader for workflow-durable-task-step//org.jenkinsci.plugins.workflow.steps.durable_task.DurableTaskStep$Execution.start(DurableTaskStep.java:330)
+         *   	PluginClassLoader for workflow-cps//org.jenkinsci.plugins.workflow.cps.DSL.invokeStep(DSL.java:339)
+         *   	PluginClassLoader for workflow-cps//org.jenkinsci.plugins.workflow.cps.DSL.invokeMethod(DSL.java:199)
+         *   	org.codehaus.groovy.runtime.callsite.PogoMetaClassSite.call(PogoMetaClassSite.java:47)
+         *   	org.codehaus.groovy.runtime.callsite.CallSiteArray.defaultCall(CallSiteArray.java:47)
+         *   	org.codehaus.groovy.runtime.callsite.AbstractCallSite.call(AbstractCallSite.java:116)
+         *   	PluginClassLoader for workflow-cps//com.cloudbees.groovy.cps.sandbox.DefaultInvoker.methodCall(DefaultInvoker.java:20)
+         *   	PluginClassLoader for workflow-cps//org.jenkinsci.plugins.workflow.cps.LoggingInvoker.methodCall(LoggingInvoker.java:124)
+         *   	sh.ciWrapSh(sh.groovy:49)
+         *   	sh.call(sh.groovy:93)
+         *   	buildMatrixCellCI.call(buildMatrixCellCI.groovy:468)
+         *   	___cps.transform___(Native Method)
+         *   ...
+         */
+        if (!(t instanceof InterruptedException)) return false
+
+        int requestCall = -1
+        int channelCall = -1
+        int filePathMkdirs = -1
+        int setupControlDir = -1
+        int durableTaskStart = -1
+        StackTraceElement[] frames = t.getStackTrace()
+        for (int i = 0; i < frames.length; i++) {
+            StackTraceElement frame = frames[i]
+            if (requestCall < 0 && frame.getClassName() == 'hudson.remoting.Request' && frame.getMethodName() == 'call')
+                requestCall = i
+            if (channelCall < 0 && frame.getClassName() == 'hudson.remoting.Channel' && frame.getMethodName() == 'call')
+                channelCall = i
+            if (filePathMkdirs < 0 && frame.getClassName() == 'hudson.FilePath' && frame.getMethodName() == 'mkdirs')
+                filePathMkdirs = i
+            if (setupControlDir < 0
+                && frame.getClassName() == 'org.jenkinsci.plugins.durabletask.FileMonitoringTask$FileMonitoringController'
+                && frame.getMethodName() == 'setupControlDir')
+                setupControlDir = i
+            if (durableTaskStart < 0
+                && frame.getClassName() == 'org.jenkinsci.plugins.workflow.steps.durable_task.DurableTaskStep$Execution'
+                && frame.getMethodName() == 'start')
+                durableTaskStart = i
+        }
+
+        return (requestCall >= 0
+            && channelCall > requestCall
+            && filePathMkdirs > channelCall
+            && setupControlDir > filePathMkdirs
+            && durableTaskStart > setupControlDir)
+    }
+
+    /**
      * Analyze text associated with the {@link Throwable} object (its message,
      * possibly stack trace) to decide if it is likely a networking or agent
      * failure that can be retried by Dynamatrix.groovy (based on its try/catch
@@ -126,6 +198,7 @@ class Utils {
     @NonCPS
     public static boolean isRetryableException(Throwable t) {
         if (t == null) return false
+        if (isRemotingInterruptionDuringDurableTaskSetup(t)) return true
         String ts = t.toString()
         // Match logic in Dynamatrix.groovy (approximate for CPS/non-CPS safety)
         if (ts ==~ /.*(Unexpected termination of the channel|Timeout waiting for agent to come back|The channel is closing down or has closed down|Agent was removed|Node is being removed|was marked offline|Connection was broken|Cannot contact .*: java.lang.InterruptedException|java.nio.channels.ClosedChannelException|ChannelClosedException|hudson.remoting.ProxyException|hudson.remoting.RequestAbortedException|hudson.remoting.Channel.close|hudson.slaves.SlaveComputer.closeChannel|hudson.remoting.Channel.terminate|hudson.remoting.Request.abort).*/)

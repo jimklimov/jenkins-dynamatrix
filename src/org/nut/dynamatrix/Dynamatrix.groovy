@@ -3646,6 +3646,7 @@ class Dynamatrix implements Cloneable {
         } else {
             // Involve localization?..
             if (jlie.toString() ==~ /.*(Unexpected termination of the channel|Cannot contact .*: java.lang.InterruptedException|java.nio.channels.ClosedChannelException).*/
+                || Utils.isRemotingInterruptionDuringDurableTaskSetup(jlie)
             ) {
                 dsbc.thisDynamatrix?.countStagesIncrement('AGENT_DISCONNECTED', stageName + sbName)
                 dsbc.dsbcResultInterim = 'AGENT_DISCONNECTED'
