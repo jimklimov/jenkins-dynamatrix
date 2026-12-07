@@ -3231,6 +3231,13 @@ class Dynamatrix implements Cloneable {
                             dsbc.dsbcResultInterim = 'ABORTED'
                         }
 
+                        if (t instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException
+                            && dsbc.dsbcResultInterim == 'ABORTED'
+                        ) {
+                            // Do not swallow an explicit cancellation; let Jenkins abort the parallel branches/build.
+                            throw t
+                        }
+
                         parstageCompleted = true
                         break
 
