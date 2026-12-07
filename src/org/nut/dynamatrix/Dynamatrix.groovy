@@ -2911,19 +2911,7 @@ class Dynamatrix implements Cloneable {
                 Closure payloadTmp = payload
 
                 payload = {
-                    Throwable caught = null
-                    try {
-                        script.timeout (dsbc.stageTimeoutSettings) {
-                            payloadTmp()
-                        }
-                    } catch (FlowInterruptedException fie) {
-                        dsbc.dsbcResultInterim = 'AGENT_TIMEOUT'
-                        caught = fie
-                        // will re-throw for other wraps to handle and account this
-                    } catch (Throwable t) {
-                        caught = t
-                    }
-                    if (caught) throw caught
+                    this.runParstageWithStageTimeout(payloadTmp, dsbc)
                 }
             }
 
@@ -3020,6 +3008,28 @@ class Dynamatrix implements Cloneable {
             }
         }
         return payloadTmp()
+    }
+
+    private Object runParstageWithStageTimeout(Closure payloadTmp,
+            DynamatrixSingleBuildConfig dsbc) {
+        Throwable caught = null
+        try {
+            script.timeout(dsbc.stageTimeoutSettings) {
+                payloadTmp()
+            }
+        } catch (FlowInterruptedException fie) {
+            if (fie.getCauses()?.any { cause ->
+                cause?.getClass()?.getName() == 'org.jenkinsci.plugins.workflow.steps.TimeoutStepExecution$ExceededTimeout'
+            }) {
+                dsbc.dsbcResultInterim = 'AGENT_TIMEOUT'
+            }
+            caught = fie
+            // will re-throw for other wraps to handle and account this
+        } catch (Throwable t) {
+            caught = t
+        }
+        if (caught) throw caught
+        return null
     }
 
     private Object runParstagePayloadWithAccounting(Closure payloadTmp,
