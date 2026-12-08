@@ -62,8 +62,9 @@ the corresponding branch page (for example,
 
 An `InterruptedException` is treated as an agent disconnection only when its
 stack trace shows the Jenkins remoting `Channel.call` path while durable-task
-startup is creating its control directory via `FilePath.mkdirs` or writing the
-launch script via `FilePath.write`; that cell is retried rather than immediately
+startup is creating its control directory via `FilePath.mkdirs`, writing the
+launch script via `FilePath.write`, or gathering agent information via
+`FileMonitoringTask.getAgentInfo`; that cell is retried rather than immediately
 reporting a failed per-cell GitHub status. In fail-fast mode, recognized
 retryable exceptions reach this retry handling before the matrix-wide abort
 flag is raised; non-retryable failures still trigger fail-fast behavior.

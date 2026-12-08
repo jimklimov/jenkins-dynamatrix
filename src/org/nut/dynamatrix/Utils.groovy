@@ -117,7 +117,7 @@ class Utils {
 
     /**
      * Recognize Jenkins remoting interruptions seen while Durable Task
-     * prepares its control directory or writes its launch script on an agent.
+     * gathers agent information or prepares its launch on an agent.
      */
     @NonCPS
     public static boolean isRemotingInterruptionDuringDurableTaskSetup(Throwable t) {
@@ -154,17 +154,20 @@ class Utils {
          *   	___cps.transform___(Native Method)
          *   ...
          *
-         * A second observed Durable Task launch path has the same remoting
-         * wait, then FilePath.write -> BourneShellScript.launchWithCookie
-         * -> FileMonitoringTask.launch -> DurableTaskStep$Execution.start.
+         * Other observed Durable Task launch paths have the same remoting
+         * wait, then FilePath.write or FileMonitoringTask.getAgentInfo
+         * -> BourneShellScript.launchWithCookie -> FileMonitoringTask.launch
+         * -> DurableTaskStep$Execution.start.
          */
         if (!(t instanceof InterruptedException)) return false
 
         int requestCall = -1
         int channelCall = -1
+        int filePathAct = -1
         int filePathMkdirs = -1
         int setupControlDir = -1
         int filePathWrite = -1
+        int getAgentInfo = -1
         int launchWithCookie = -1
         int fileMonitoringLaunch = -1
         int durableTaskStart = -1
@@ -175,6 +178,8 @@ class Utils {
                 requestCall = i
             if (channelCall < 0 && frame.getClassName() == 'hudson.remoting.Channel' && frame.getMethodName() == 'call')
                 channelCall = i
+            if (filePathAct < 0 && frame.getClassName() == 'hudson.FilePath' && frame.getMethodName() == 'act')
+                filePathAct = i
             if (filePathMkdirs < 0 && frame.getClassName() == 'hudson.FilePath' && frame.getMethodName() == 'mkdirs')
                 filePathMkdirs = i
             if (setupControlDir < 0
@@ -183,6 +188,10 @@ class Utils {
                 setupControlDir = i
             if (filePathWrite < 0 && frame.getClassName() == 'hudson.FilePath' && frame.getMethodName() == 'write')
                 filePathWrite = i
+            if (getAgentInfo < 0
+                && frame.getClassName() == 'org.jenkinsci.plugins.durabletask.FileMonitoringTask'
+                && frame.getMethodName() == 'getAgentInfo')
+                getAgentInfo = i
             if (launchWithCookie < 0
                 && frame.getClassName() == 'org.jenkinsci.plugins.durabletask.BourneShellScript'
                 && frame.getMethodName() == 'launchWithCookie')
@@ -197,18 +206,24 @@ class Utils {
                 durableTaskStart = i
         }
 
-        boolean controlDirectorySetup = (requestCall >= 0
+        boolean remotingFilePathCall = (requestCall >= 0
             && channelCall > requestCall
-            && filePathMkdirs > channelCall
+            && filePathAct > channelCall)
+        boolean controlDirectorySetup = (remotingFilePathCall
+            && filePathMkdirs > filePathAct
             && setupControlDir > filePathMkdirs
             && durableTaskStart > setupControlDir)
-        boolean launchScriptWrite = (requestCall >= 0
-            && channelCall > requestCall
-            && filePathWrite > channelCall
+        boolean launchScriptWrite = (remotingFilePathCall
+            && filePathWrite > filePathAct
             && launchWithCookie > filePathWrite
             && fileMonitoringLaunch > launchWithCookie
             && durableTaskStart > fileMonitoringLaunch)
-        return controlDirectorySetup || launchScriptWrite
+        boolean agentInfoLookup = (remotingFilePathCall
+            && getAgentInfo > filePathAct
+            && launchWithCookie > getAgentInfo
+            && fileMonitoringLaunch > launchWithCookie
+            && durableTaskStart > fileMonitoringLaunch)
+        return controlDirectorySetup || launchScriptWrite || agentInfoLookup
     }
 
     /**
