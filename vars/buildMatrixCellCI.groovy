@@ -520,36 +520,57 @@ rm -f .ci-tarball-log-list.tmp .ci.*.log || true
         // For NUT, a https://github.com/networkupstools/nut/issues/3043
         // is logged to figure out of we can auto-detect proper libraries.
         String filterMsg_BSDlinkerConflict = '.*\\.so\\.\\d.* needed by .*may conflict with .*\\.so\\.\\d.*'
+
+        // Parser tends to see everything with a colon as filename:line,
+        // mis-firing on lines like
+        //    4.265583 [D2:12345] Something happened
+        // (thinking FILENAME="4.265583 [D2" and LINE="12345"), or plain timestamps:
+        //    Wed 9 Dec 12:34:56 Something happened
+        // (thinking FILENAME="Wed 9 Dec 12" and LINE="34")...
+        String filterFilenames_DebugLines = ".*\\[D[0-9]+.*"
+        String filterFilenames_TimestampLines = "(^|.* )(Mon|Tue|Wed|Thu|Fri|Sat|Sun|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec).*"
         // Scanner has a limitation regex for "URL" of the analysis:
         String warningsNgId = (id + "-" + archPrefix) //.toLowerCase()
         switch (compilerTool) {
             case 'gcc':
                 i = scanForIssues tool: gcc(id: warningsNgId, pattern: '.ci-sanitizedPaths.*.log'), filters: [
                     excludeFile(filterFilenames_SysHeaders),
+                    excludeFile(filterFilenames_DebugLines),
+                    excludeFile(filterFilenames_TimestampLines),
                     excludeMessage(filterMsg_BSDlinkerConflict)
                 ]
                 ia = scanForIssues tool: gcc(id: 'CC_CXX_compiler', pattern: '.ci-sanitizedPaths.*.log'), filters: [
                     excludeFile(filterFilenames_SysHeaders),
+                    excludeFile(filterFilenames_DebugLines),
+                    excludeFile(filterFilenames_TimestampLines),
                     excludeMessage(filterMsg_BSDlinkerConflict)
                 ]
                 break
             case 'gcc3':
                 i = scanForIssues tool: gcc3(id: warningsNgId, pattern: '.ci-sanitizedPaths.*.log'), filters: [
                     excludeFile(filterFilenames_SysHeaders),
+                    excludeFile(filterFilenames_DebugLines),
+                    excludeFile(filterFilenames_TimestampLines),
                     excludeMessage(filterMsg_BSDlinkerConflict)
                 ]
                 ia = scanForIssues tool: gcc3(id: 'CC_CXX_compiler', pattern: '.ci-sanitizedPaths.*.log'), filters: [
                     excludeFile(filterFilenames_SysHeaders),
+                    excludeFile(filterFilenames_DebugLines),
+                    excludeFile(filterFilenames_TimestampLines),
                     excludeMessage(filterMsg_BSDlinkerConflict)
                 ]
                 break
             case 'clang':
                 i = scanForIssues tool: clang(id: warningsNgId, pattern: '.ci-sanitizedPaths.*.log'), filters: [
                     excludeFile(filterFilenames_SysHeaders),
+                    excludeFile(filterFilenames_DebugLines),
+                    excludeFile(filterFilenames_TimestampLines),
                     excludeMessage(filterMsg_BSDlinkerConflict)
                 ]
                 ia = scanForIssues tool: clang(id: 'CC_CXX_compiler', pattern: '.ci-sanitizedPaths.*.log'), filters: [
                     excludeFile(filterFilenames_SysHeaders),
+                    excludeFile(filterFilenames_DebugLines),
+                    excludeFile(filterFilenames_TimestampLines),
                     excludeMessage(filterMsg_BSDlinkerConflict)
                 ]
                 break
@@ -561,6 +582,8 @@ rm -f .ci-tarball-log-list.tmp .ci.*.log || true
                 sourceCodeEncoding: 'UTF-8',
                 filters: [
                     excludeFile(filterFilenames_SysHeaders),
+                    excludeFile(filterFilenames_DebugLines),
+                    excludeFile(filterFilenames_TimestampLines),
                     excludeMessage(filterMsg_BSDlinkerConflict)
                 ]
 
@@ -568,6 +591,8 @@ rm -f .ci-tarball-log-list.tmp .ci.*.log || true
                 sourceCodeEncoding: 'UTF-8',
                 filters: [
                     excludeFile(filterFilenames_SysHeaders),
+                    excludeFile(filterFilenames_DebugLines),
+                    excludeFile(filterFilenames_TimestampLines),
                     excludeMessage(filterMsg_BSDlinkerConflict)
                 ]
         }
