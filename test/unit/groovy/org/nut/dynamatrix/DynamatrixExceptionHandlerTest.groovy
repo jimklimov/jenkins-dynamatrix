@@ -183,6 +183,81 @@ class DynamatrixExceptionHandlerTest {
     }
 
     @Test
+    void testRetryableAgentIoExceptionIsRetriedWithoutFailureNotification() {
+        def failureStatuses = []
+        def successStatuses = []
+        def script = new Expando()
+        script.env = [NODE_NAME: 'unit-agent', BUILD_TAG: 'unit-build', BUILD_URL: 'https://ci.example/job/1/']
+        script.currentBuild = [result: null]
+        script.echo = { Object message -> }
+        script.sleep = { Object duration -> }
+        script.addSummary = { Map args -> new Expando(getText: { args.text }, setText: { Object text -> }) }
+        script.infra = new Expando()
+        script.infra.reportGithubStageStatus = { Object... args -> failureStatuses << args }
+        script.infra.updateGithubStageStatus = { Object... args -> successStatuses << args }
+
+        Dynamatrix dynamatrix = new Dynamatrix(script)
+        dynamatrix.enableDebugSysprint = false
+        DynamatrixSingleBuildConfig dsbc = new DynamatrixSingleBuildConfig(script)
+        dsbc.thisDynamatrix = dynamatrix
+        dsbc.startCount = 1
+
+        Method handler = Dynamatrix.getDeclaredMethod('handleAgentIoException',
+            Throwable, DynamatrixSingleBuildConfig, String, String, String)
+        handler.accessible = true
+        Method retry = Dynamatrix.getDeclaredMethod('runParstageWithRetry',
+            Closure, DynamatrixSingleBuildConfig, String, String, String, String)
+        retry.accessible = true
+        int attempts = 0
+        Closure parstage = {
+            attempts++
+            if (attempts == 1) {
+                try {
+                    handler.invoke(dynamatrix, new IOException('Could not resolve host'),
+                        dsbc, 'retry-stage', '', '/images/48x48/aborted.png')
+                } catch (InvocationTargetException handlerException) {
+                    throw handlerException.cause
+                }
+            }
+            dsbc.dsbcResultInterim = 'SUCCESS'
+        }
+
+        retry.invoke(dynamatrix, parstage, dsbc, 'retry-stage', '', 'MATRIX_TAG=retry', 'stash')
+
+        assertEquals(2, attempts)
+        assertEquals(0, failureStatuses.size())
+        assertEquals(1, successStatuses.size())
+    }
+
+    @Test
+    void testRetryableThrowableDoesNotPostFailureForUnexpectedInterimVerdict() {
+        def failureStatuses = []
+        def script = new Expando()
+        script.env = [NODE_NAME: 'unit-agent', BUILD_TAG: 'unit-build']
+        script.echo = { Object message -> }
+        script.infra = new Expando()
+        script.infra.reportGithubStageStatus = { Object... args -> failureStatuses << args }
+
+        Dynamatrix dynamatrix = new Dynamatrix(script)
+        dynamatrix.enableDebugSysprint = false
+        DynamatrixSingleBuildConfig dsbc = new DynamatrixSingleBuildConfig(script)
+        dsbc.thisDynamatrix = dynamatrix
+        dsbc.startCount = 1
+
+        Method retry = Dynamatrix.getDeclaredMethod('runParstageWithRetry',
+            Closure, DynamatrixSingleBuildConfig, String, String, String, String)
+        retry.accessible = true
+        Closure parstage = {
+            dsbc.dsbcResultInterim = 'java.io.IOException'
+            throw new IOException('Could not resolve host')
+        }
+
+        retry.invoke(dynamatrix, parstage, dsbc, 'retry-stage', '', 'MATRIX_TAG=retry', 'stash')
+
+        assertEquals(0, failureStatuses.size())
+    }
+
+    @Test
     void testUnmatchedInterruptedExceptionIsNotClassifiedAsAgentDisconnect() {
         def script = new Expando()
         script.env = [NODE_NAME: 'unit-agent', BUILD_TAG: 'unit-build']
