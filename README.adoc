@@ -68,6 +68,8 @@ launch script via `FilePath.write`, or gathering agent information via
 reporting a failed per-cell GitHub status. In fail-fast mode, recognized
 retryable exceptions reach this retry handling before the matrix-wide abort
 flag is raised; non-retryable failures still trigger fail-fast behavior.
+A retryable attempt does not publish a terminal per-cell GitHub failure status
+or a link to logs that may not have been saved on the disconnected agent.
 
 What and why
 ~~~~~~~~~~~~

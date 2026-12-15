@@ -3211,7 +3211,9 @@ class Dynamatrix implements Cloneable {
                             "'${dsbc.dsbcResultInterim}' but a " +
                             "Throwable was caught: ${Utils.castString(t)}"
 
-                        if (!(dsbc.dsbcResultInterim in [null, 'SUCCESS']) && !(Utils.isRetryableException(t))) {
+                        if (!(dsbc.dsbcResultInterim in [null, 'SUCCESS'])
+                            && !this.isRetryableFailureAttempt(dsbc, t)
+                        ) {
                             // Retryable: are shellcheck retried faults in this reporting category or above?
                             try {
                                 String buildType = this.getBuildTypeFromGHNContext()
@@ -3253,7 +3255,9 @@ class Dynamatrix implements Cloneable {
                             "'${dsbc.dsbcResultInterim}' and a " +
                             "Throwable was caught: ${Utils.castString(t)}"
 
-                        if (!(dsbc.dsbcResultInterim in ['STARTED', 'RESTARTED', 'COMPLETED', 'ABORTED_SAFE'])) {
+                        if (!(dsbc.dsbcResultInterim in ['STARTED', 'RESTARTED', 'COMPLETED', 'ABORTED_SAFE'])
+                            && !this.isRetryableFailureAttempt(dsbc, t)
+                        ) {
                             try {
                                 String buildType = this.getBuildTypeFromGHNContext()
                                 this.script.infra.reportGithubStageStatus(stashName,
@@ -3276,15 +3280,17 @@ class Dynamatrix implements Cloneable {
                             "'${dsbc.dsbcResultInterim}' and a " +
                             "Throwable was caught: ${Utils.castString(t)}"
 
-                        try {
-                            String buildType = this.getBuildTypeFromGHNContext()
-                            this.script.infra.reportGithubStageStatus(stashName,
-                                "'${buildType}' stage for ${MATRIX_TAG} finished " +
-                                "with abortion verdict: ${dsbc.dsbcResultInterim}",
-                                'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
-                                dsbc.getLatestDsbcResultLogUrl())
-                        } catch (Throwable tt) {
-                            this.script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
+                        if (!this.isRetryableFailureAttempt(dsbc, t)) {
+                            try {
+                                String buildType = this.getBuildTypeFromGHNContext()
+                                this.script.infra.reportGithubStageStatus(stashName,
+                                    "'${buildType}' stage for ${MATRIX_TAG} finished " +
+                                    "with abortion verdict: ${dsbc.dsbcResultInterim}",
+                                    'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
+                                    dsbc.getLatestDsbcResultLogUrl())
+                            } catch (Throwable tt) {
+                                this.script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
+                            }
                         }
 
                         parstageCompleted = true
@@ -3307,15 +3313,17 @@ class Dynamatrix implements Cloneable {
                             "aborting the stage-running loop; a " +
                             "Throwable was caught: ${Utils.castString(t)}"
 
-                        try {
-                            String buildType = this.getBuildTypeFromGHNContext()
-                            this.script.infra.reportGithubStageStatus(stashName,
-                                "'${buildType}' stage for ${MATRIX_TAG} finished " +
-                                "with unclassified verdict: ${dsbc.dsbcResultInterim}",
-                                'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
-                                dsbc.getLatestDsbcResultLogUrl())
-                        } catch (Throwable tt) {
-                            this.script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
+                        if (!this.isRetryableFailureAttempt(dsbc, t)) {
+                            try {
+                                String buildType = this.getBuildTypeFromGHNContext()
+                                this.script.infra.reportGithubStageStatus(stashName,
+                                    "'${buildType}' stage for ${MATRIX_TAG} finished " +
+                                    "with unclassified verdict: ${dsbc.dsbcResultInterim}",
+                                    'FAILURE', "${this.dynamatrixGithubNotificationContext}/${MATRIX_TAG}",
+                                    dsbc.getLatestDsbcResultLogUrl())
+                            } catch (Throwable tt) {
+                                this.script.echo "[DEBUG]: reportGithubStageStatus() failed with: ${tt}"
+                            }
                         }
 
                         // DO NOT continue to loop
@@ -3331,6 +3339,11 @@ class Dynamatrix implements Cloneable {
                 this.script.sleep(10)
             }
         } // while
+    }
+
+    private boolean isRetryableFailureAttempt(DynamatrixSingleBuildConfig dsbc, Throwable t) {
+        return (dsbc?.dsbcResultInterim in ['AGENT_DISCONNECTED', 'AGENT_TIMEOUT']) ||
+            Utils.isRetryableException(t)
     }
 
     private void handleFlowInterruptedException(FlowInterruptedException fex,
