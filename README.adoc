@@ -170,6 +170,19 @@ ARCH64=x86_64 ARCH32=x86 ARCH32=armv7l
 nut-builder zmq-builder linux-kernel-builder
 ----
 
+Compiler-version axes can select just the oldest and newest versions advertised
+across agents with the same OS family and distribution using the `MIN_MAX`
+selector, for example:
+
+[source,groovy]
+----
+dynamatrixAxesLabels: ['OS_FAMILY', 'OS_DISTRO', '${COMPILER}VER=MIN_MAX']
+----
+
+Only agents that advertise a selected endpoint contribute that version to the
+matrix; a distribution with only one advertised version retains that version.
+Other selectors continue to resolve per agent.
+
 Real-world Jenkinsfile pipeline setup
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

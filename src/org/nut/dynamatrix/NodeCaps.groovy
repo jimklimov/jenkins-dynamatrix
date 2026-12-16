@@ -323,7 +323,7 @@ class NodeCaps implements Cloneable {
             if (extremeMatcher.find()) {
                 String targetKey = extremeMatcher[0][1]
                 String mode = extremeMatcher[0][2]
-                // Collect all version candidates for targetKey on this node
+                // Collect local version labels; MIN_MAX may widen candidates to matching OS peers.
                 Map<String, String> verToLabel = [:]
                 this.nodeData[node].labelMap.keySet().each { String label ->
                     if (label == null) return
@@ -345,9 +345,37 @@ class NodeCaps implements Cloneable {
                     }
                 }
                 if (!verToLabel.isEmpty()) {
-                    List<String> chosenVers = Utils.resolveExtremeVersions(targetKey, mode, verToLabel.keySet())
+                    Set<String> candidateVersions = [] as Set
+                    String osFamilyLabel = null
+                    String osDistroLabel = null
+                    if (mode == 'MIN_MAX') {
+                        osFamilyLabel = this.nodeData[node].labelMap.keySet().find { it?.toString()?.startsWith('OS_FAMILY=') }?.toString()
+                        osDistroLabel = this.nodeData[node].labelMap.keySet().find { it?.toString()?.startsWith('OS_DISTRO=') }?.toString()
+                        if (osFamilyLabel && osDistroLabel) {
+                            this.nodeData.values().each { NodeData peerData ->
+                                if (peerData.labelMap.containsKey(osFamilyLabel) && peerData.labelMap.containsKey(osDistroLabel)) {
+                                    peerData.labelMap.keySet().each { String label ->
+                                        if (label == null) return
+                                        label = label.trim()
+                                        if (targetKey in ['PYTHONVER', 'PYTHON']) {
+                                            if (label.startsWith('PYTHONVER=')) {
+                                                candidateVersions << label.substring('PYTHONVER='.length()).trim()
+                                            } else if (label.startsWith('PYTHON=')) {
+                                                candidateVersions << label.substring('PYTHON='.length()).trim()
+                                            }
+                                        } else if (label.startsWith("${targetKey}=")) {
+                                            candidateVersions << label.substring("${targetKey}=".length()).trim()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (candidateVersions.isEmpty()) candidateVersions.addAll(verToLabel.keySet())
+                    List<String> chosenVers = Utils.resolveExtremeVersions(targetKey, mode, candidateVersions)
                     chosenVers.each { String chosenVer ->
                         String chosenLabel = verToLabel[chosenVer]
+                        if (chosenLabel == null) return
                         if (returnAssignments) {
                             res << (labelFixed + chosenLabel)
                         } else {

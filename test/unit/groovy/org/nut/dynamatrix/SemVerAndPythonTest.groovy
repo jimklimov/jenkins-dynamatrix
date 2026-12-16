@@ -299,6 +299,13 @@ class SemVerAndPythonTest {
             'COMPILERVER': 'NOT_MIN_MAX'
         ])
         assertTrue(cfg5.dynamatrixAxesLabels.contains('${COMPILER}VER=NOT_MIN_MAX'))
+
+        DynamatrixConfig cfg6 = new DynamatrixConfig(null)
+        cfg6.initDefault([
+            'defaultDynamatrixConfig': 'C',
+            'COMPILERVER': 'MIN_MAX'
+        ])
+        assertTrue(cfg6.dynamatrixAxesLabels.contains('${COMPILER}VER=MIN_MAX'))
     }
 
     @Test
@@ -328,11 +335,42 @@ class SemVerAndPythonTest {
         assertTrue(resolvedAxes.contains('COMPILER=GCC GCCVER=NOT_MAX'))
         assertTrue(resolvedAxes.contains('COMPILER=CLANG CLANGVER=NOT_MAX'))
 
+        Set resolvedMinMaxAxes = nc.resolveAxisName('${COMPILER}VER=MIN_MAX')
+        assertTrue(resolvedMinMaxAxes.contains('COMPILER=GCC GCCVER=MIN_MAX'))
+        assertTrue(resolvedMinMaxAxes.contains('COMPILER=CLANG CLANGVER=MIN_MAX'))
+
         Set gccNotMax = nc.resolveAxisValues("COMPILER=GCC GCCVER=NOT_MAX", "multi-compiler-node", true)
         assertEquals(["COMPILER=GCC GCCVER=10", "COMPILER=GCC GCCVER=12"] as Set, gccNotMax)
 
         Set clangNotMax = nc.resolveAxisValues("COMPILER=CLANG CLANGVER=NOT_MAX", "multi-compiler-node", true)
         assertEquals(["COMPILER=CLANG CLANGVER=16", "COMPILER=CLANG CLANGVER=17"] as Set, clangNotMax)
+
+        Set gccMinMax = nc.resolveAxisValues("COMPILER=GCC GCCVER=MIN_MAX", "multi-compiler-node", true)
+        assertEquals(["COMPILER=GCC GCCVER=10", "COMPILER=GCC GCCVER=14"] as Set, gccMinMax)
+    }
+
+    @Test
+    void testMinMaxCompilerVersionsAcrossAgentsOfSameOsDistro() {
+        def makeNode = { String nodeName, String distro, List<String> versions ->
+            List<String> labels = ['OS_FAMILY=illumos', "OS_DISTRO=${distro}".toString(), 'COMPILER=GCC']
+            labels.addAll(versions.collect { String version -> "GCCVER=${version}".toString() })
+            return new NodeData(nodeName, labels)
+        }
+
+        NodeCaps nc = new NodeCaps(null)
+        nc.nodeData = [
+            'omnios-main': makeNode('omnios-main', 'omnios', ['9', '14', '15']),
+            'omnios-lts': makeNode('omnios-lts', 'omnios', ['9', '14']),
+            'openindiana': makeNode('openindiana', 'openindiana', ['10', '12'])
+        ]
+        nc.isInitialized = true
+
+        assertEquals(['COMPILER=GCC GCCVER=9', 'COMPILER=GCC GCCVER=15'] as Set,
+            nc.resolveAxisValues('COMPILER=GCC GCCVER=MIN_MAX', 'omnios-main', true))
+        assertEquals(['COMPILER=GCC GCCVER=9'] as Set,
+            nc.resolveAxisValues('COMPILER=GCC GCCVER=MIN_MAX', 'omnios-lts', true))
+        assertEquals(['COMPILER=GCC GCCVER=10', 'COMPILER=GCC GCCVER=12'] as Set,
+            nc.resolveAxisValues('COMPILER=GCC GCCVER=MIN_MAX', 'openindiana', true))
     }
 
     @Test
