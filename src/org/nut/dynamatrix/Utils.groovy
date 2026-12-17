@@ -528,10 +528,9 @@ class Utils {
      * Sort a collection of version strings according to semantic versioning.
      *
      * Marked @NonCPS to avoid CPS serialization of the Comparator used in list.sort().
-     * When called from CPS context, Groovy closures passed to sort() would be serialized
-     * as CpsClosure2, causing "expected to call ArrayList.sort but wound up catching
-     * CpsClosure2.call" mismatch errors. Using @NonCPS with an explicit Comparator
-     * avoids this entirely.
+     * The comparator callback must also be @NonCPS because Jenkins can CPS-transform
+     * methods in anonymous inner classes independently, causing a CPS method mismatch
+     * when list.sort() invokes compare().
      */
     @NonCPS
     public static List<String> sortSemVer(Collection versions, boolean ascending = true) {
@@ -539,6 +538,7 @@ class Utils {
         List<String> list = new ArrayList<String>(versions.collect { it?.toString() }.findAll { isStringNotEmpty(it) })
         final boolean asc = ascending
         java.util.Comparator<String> comparator = new java.util.Comparator<String>() {
+            @NonCPS
             @Override
             public int compare(String a, String b) {
                 int cmp = compareSemVer(a, b)
